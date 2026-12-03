@@ -6,7 +6,10 @@ from operator import attrgetter
 MAX_EVENTS = 100000
 SHOW = 6
 
-Event = namedtuple("Event", "line node action child d ng cg flen fhead ftail elen erecent ret found")
+# limit/cut/res/stack/rv chỉ dùng cho DLS (đệ quy): giới hạn còn lại, cutoff_occurred,
+# biến result, chuỗi node từ gốc tới node hiện tại (= call stack), giá trị return
+Event = namedtuple("Event", "line node action child d ng cg flen fhead ftail elen erecent ret found "
+                            "limit cut res stack rv", defaults=(None,) * 5)
 
 
 class TraceLimit(Exception):
@@ -30,10 +33,23 @@ def item(n):
     return n.state, getattr(n, "path_cost", None)
 
 
-def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False):
+def ret_label(v):
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return v
+    return "lời giải"
+
+
+def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False,
+               traced=None, stack=False):
+    """traced: hàm cần ghi lại từng dòng (mặc định chính là func). Với DLS, func là DLS
+    còn traced là Recursive_DLS. stack=True: ghi lại chuỗi node gốc -> node hiện tại."""
     kwargs = kwargs or {}
-    code = func.__code__
+    code = (traced or func).__code__
     events = []
+    stopped = [False]
+    last_node = [None, ()]
     ex_order = []
     last_len = [0]
     order_cache = [None, None]
@@ -79,6 +95,18 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
             if erecent == prev.erecent:
                 erecent = prev.erecent
 
+        st = ()
+        if stack and node is not None:
+            if node is last_node[0]:
+                st = last_node[1]
+            else:
+                chain, n = [], node
+                while n is not None:
+                    chain.append(n.state)
+                    n = n.parent
+                st = tuple(reversed(chain))
+                last_node[0], last_node[1] = node, st
+
         return Event(line=line,
                      node=node.state if node is not None else None,
                      action=L.get("action"),
@@ -88,15 +116,26 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
                      cg=getattr(child, "path_cost", None),
                      flen=flen, fhead=fhead, ftail=ftail,
                      elen=elen, erecent=erecent,
-                     ret=ret, found=found)
+                     ret=ret, found=found,
+                     limit=L.get("limit"), cut=L.get("cutoff_occurred"),
+                     res=ret_label(L.get("result")), stack=st,
+                     rv=ret_value[0] if ret else None)
+
+    ret_value = [None]
 
     def local_trace(frame, event, arg):
+        if stopped[0]:
+            return None
         if event == "line":
             if len(events) >= max_events:
+                stopped[0] = True
                 raise TraceLimit()
             events.append(snapshot(frame, frame.f_lineno))
         elif event == "return":
-            events.append(snapshot(frame, frame.f_lineno, ret=True, found=arg is not None))
+            # DLS trả về chuỗi "cutoff"/"failure" khi không tìm thấy, dict khi tìm thấy
+            found = arg is not None and not isinstance(arg, str)
+            ret_value[0] = ret_label(arg) or "None"
+            events.append(snapshot(frame, frame.f_lineno, ret=True, found=found))
         return local_trace
 
     def global_trace(frame, event, arg):
@@ -108,6 +147,9 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
         func(*args, **kwargs)
     except TraceLimit:
         truncated = True
+    except BaseException:
+        stopped[0] = True
+        raise
     finally:
         sys.settrace(None)
 

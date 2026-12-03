@@ -1,7 +1,7 @@
 # Algorithm Visualizer
 
 An interactive **search algorithm visualizer** written in Python with [pygame](https://www.pygame.org/).
-Run BFS, DFS or UCS on the 8-Puzzle or the Vacuum Robot problem, step through the solution,
+Run BFS, DFS, UCS or DLS on the 8-Puzzle or the Vacuum Robot problem, step through the solution,
 and trace the code line by line as it executes.
 
 ## Repository structure
@@ -15,6 +15,7 @@ Algorithm-Visualizer/
 ├── bfs.py             # BFS
 ├── dfs.py             # DFS
 ├── ucs.py             # UCS
+├── dls.py             # DLS (Depth-Limited Search, recursive)
 ├── UCS.ipynb          # UCS notebook with runnable examples
 ├── problems.py        # 8-Puzzle and Vacuum Robot definitions
 ├── tracer.py          # line-by-line tracing for the "Trace code" tab
@@ -23,13 +24,14 @@ Algorithm-Visualizer/
 
 ## Algorithms and problems
 
-The visualizer supports three search algorithms:
+The visualizer supports four search algorithms:
 
 | Algorithm | Frontier | What it finds |
 |---|---|---|
 | **BFS** (Breadth-First Search) | Queue (FIFO) | A solution with the **fewest steps** |
 | **DFS** (Depth-First Search) | Stack (LIFO) | Goes as deep as possible along one branch first; solutions are usually much longer than BFS's |
 | **UCS** (Uniform-Cost Search) | Priority queue ordered by path cost `g(n)` | A solution with the **lowest total cost** |
+| **DLS** (Depth-Limited Search) | Recursion (call stack), no `explored` set | A solution within the chosen depth `limit`, or `cutoff` / `failure` |
 
 They run on two problems:
 
@@ -51,12 +53,14 @@ Because horizontal moves cost more, UCS can return a solution with more steps th
 
 ## Features
 
-- Choose the problem, the algorithm (BFS / DFS / UCS) and the initial state (random, or edit it with the mouse).
+- Choose the problem, the algorithm (BFS / DFS / UCS / DLS) and the initial state (random, or edit it with the mouse).
 - **"Lời giải" (Solution) tab**: animated playback of the solution, step forward/backward, speed control
   and the list of actions. With UCS, the header also shows the accumulated cost `g` at the current step.
 - **"Trace code" tab**: re-runs the actual `BFS` / `DFS` / `UCS` function and highlights each line as it
   executes, along with the current values of `node`, `action`, `child`, `frontier` and `explored`.
   - DFS also shows the depth `d`.
+  - DLS: pick the depth `limit` with the **-/+** buttons (or `[` / `]`). The trace shows `limit`,
+    `cutoff_occurred`, `result` and the recursion call stack. On `cutoff`/`failure` the trace is still available.
   - UCS shows `node.g` and `child.g`, and lists the priority queue sorted by `g` (the top entry is the next
     to be dequeued), each with its cost.
 - Compare the three algorithms in the results panel: solution length, number of expanded nodes, running time,
