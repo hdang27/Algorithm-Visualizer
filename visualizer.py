@@ -30,7 +30,6 @@ TRACE_LIST_W = 270
 FPS = 60
 SPEEDS = [0.5, 1, 2, 4, 8, 16, 32, 64, 128]
 
-DFS_MAX_DEPTH = {"puzzle": 31, "vacuum": 3}
 DLS_DEFAULT_LIMIT = {"puzzle": 2, "vacuum": 3}   # giống DLS.ipynb
 DLS_MAX_LIMIT = 31
 ALGOS = ("BFS", "DFS", "UCS", "DLS")
@@ -84,9 +83,8 @@ _scope_cache = {}
 
 
 def trace_scopes(src):
-    """Từ mã nguồn [(số dòng, nội dung)], trả về 2 tập số dòng:
-    - loop: thân vòng "for action in ..." (nơi action/child là của node hiện tại)
-    - d   : từ sau dòng "d = ..." tới hết thân vòng while (nơi d là của node hiện tại)"""
+    """Từ mã nguồn [(số dòng, nội dung)], trả về tập số dòng thuộc thân vòng
+    "for action in ..." (nơi action/child là của node hiện tại)."""
     key = tuple(src)
     if key in _scope_cache:
         return _scope_cache[key]
@@ -103,17 +101,12 @@ def trace_scopes(src):
             lines.add(ln)
         return lines
 
-    loop, d = set(), set()
+    loop = set()
     for i, (ln, t) in enumerate(src):
-        s = t.strip()
-        if s.startswith("for action in"):
+        if t.strip().startswith("for action in"):
             loop = body_after(i)
-        elif s.startswith("d =") or s.startswith("d="):
-            parent = max(j for j in range(i) if src[j][1].strip()
-                         and indent(src[j][1]) < indent(t))
-            d = {l for l in body_after(parent) if l > ln}
-    _scope_cache[key] = (loop, d)
-    return loop, d
+    _scope_cache[key] = loop
+    return loop
 
 
 def lerp(a, b, t):
@@ -414,9 +407,7 @@ class App:
     def _worker(self, mode, algo, init, goal, limit):
         module = MODULES[algo]
         func = getattr(module, algo)
-        if algo == "DFS":
-            kwargs = {"max_depth": DFS_MAX_DEPTH[mode]}
-        elif algo == "DLS":
+        if algo == "DLS":
             kwargs = {"limit": limit}
         else:
             kwargs = {}
@@ -908,7 +899,7 @@ class App:
                 elif tok.isdigit():
                     col = C.ORANGE
                 elif tok in ("Node", "Queue", "Stack", "enqueue", "dequeue", "push", "pop",
-                             "is_empty", "child_node", "solution", "depth", "set", "len",
+                             "is_empty", "child_node", "solution", "set", "len",
                              "PriorityQueue", "find_in_frontier", "heapq", "heapify",
                              "Recursive_DLS", "CUTOFF", "FAILURE"):
                     col = (125, 200, 255)
@@ -958,13 +949,12 @@ class App:
             self.screen.blit(self.code_line_surface(f, size, text), (box.x + gutter + 12, y))
 
         # --- Giá trị các biến tại thời điểm này ---
-        # action/child chỉ có nghĩa bên trong vòng "for action in ...", d chỉ có nghĩa
-        # sau dòng "d = depth(node)". Ngoài đó biến vẫn giữ giá trị cũ của node
-        # trước -> ẩn đi để không bị hiểu nhầm (vd: child cũ hiện ra lúc tìm thấy đích).
-        loop_lines, d_lines = trace_scopes(src)
+        # action/child chỉ có nghĩa bên trong vòng "for action in ...". Ngoài đó biến
+        # vẫn giữ giá trị cũ của node trước -> ẩn đi để không bị hiểu nhầm
+        # (vd: child cũ hiện ra lúc tìm thấy đích).
+        loop_lines = trace_scopes(src)
         action = ev.action if ev.line in loop_lines else None
         child = ev.child if ev.line in loop_lines else None
-        d = ev.d if ev.line in d_lines else None
 
         y0 = box.bottom + 14
         x = m.x + 20
@@ -972,10 +962,7 @@ class App:
         x += 150
         self.text("action", (x, y0), self.f_mono, C.MUTED)
         self.text(repr(action) if action is not None else "—", (x, y0 + 24), self.f_h)
-        if r["algo"] == "DFS":
-            self.text("d", (x, y0 + 56), self.f_mono, C.MUTED)
-            self.text(str(d) if d is not None else "—", (x + 20, y0 + 52), self.f_h)
-        elif is_dls:
+        if is_dls:
             self.text("limit", (x, y0 + 56), self.f_mono, C.MUTED)
             self.text(str(ev.limit) if ev.limit is not None else "—", (x + 48, y0 + 52), self.f_h)
             self.text("cutoff_occurred", (x, y0 + 84), self.f_mono, C.MUTED)
@@ -1162,7 +1149,7 @@ class App:
         gfx.line(self.screen, C.BORDER, (x, y), (lr.right - 14, y))
         y += 12
         self.text("explored", (x, y), self.f_h)
-        self.text("(dict)" if r["algo"] == "DFS" else "(set)", (x + 82, y + 2), self.f_small, C.MUTED)
+        self.text("(set)", (x + 82, y + 2), self.f_small, C.MUTED)
         self.text(f"{ev.elen} trạng thái", (lr.right - 14, y + 2), self.f_small, C.ACCENT, right=True)
         y += 24
         self.text("mới thêm gần nhất ở trên", (x, y), self.f_small, C.MUTED)

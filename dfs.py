@@ -67,18 +67,10 @@ class Problem:
         return self._result_fn(state, action)
 
 
-def depth(node):
-    d = 0
-    while node.parent is not None:
-        d += 1
-        node = node.parent
-    return d
-
-
-def DFS(problem, max_depth=None):
-    frontier = Stack()
+def DFS(problem):
+    frontier = Stack()                      # LIFO
     push(frontier, Node(problem.initial_state))
-    explored = {}   # state -> độ sâu nông nhất mà trạng thái này đã được mở rộng
+    explored = set()
 
     while not is_empty(frontier):
         node = pop(frontier)
@@ -87,19 +79,10 @@ def DFS(problem, max_depth=None):
                 "path": solution(node),
                 "goal_node": node
             }
-
-        d = depth(node)
-        if max_depth is not None and d >= max_depth:
-            continue        # chạm giới hạn độ sâu -> không mở rộng tiếp
-        if node.state in explored and explored[node.state] <= d:
-            continue        # đã mở rộng trạng thái này ở độ sâu nông hơn
-        explored[node.state] = d
-
+        explored.add(node.state)
         for action in problem.actions(node.state):
             child = child_node(problem, node, action)
-            # Khi có giới hạn độ sâu, cho phép thăm lại trạng thái nếu gặp lại ở độ sâu nông hơn 
-            if child.state not in explored or (
-                    max_depth is not None and explored[child.state] > d + 1):
+            if child.state not in explored:
                 push(frontier, child)
 
-    return None
+    return None                             # failure
