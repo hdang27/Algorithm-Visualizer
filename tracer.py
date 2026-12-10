@@ -6,10 +6,12 @@ from operator import attrgetter
 MAX_EVENTS = 100000
 SHOW = 6
 
-# limit/cut/res/stack/rv chỉ dùng cho DLS (đệ quy): giới hạn còn lại, cutoff_occurred,
+# limit/cut/res/stack/rv chỉ dùng cho DLS/IDS (đệ quy): giới hạn còn lại, cutoff_occurred,
 # biến result, chuỗi node từ gốc tới node hiện tại (= call stack), giá trị return
+# nh/ch: h(n) của node/child (GBFS, A*); depth: vòng lặp hiện tại của IDS;
+# fn: tên hàm đang chạy (IDS / DLS / Recursive_DLS)
 Event = namedtuple("Event", "line node action child d ng cg flen fhead ftail elen erecent ret found "
-                            "limit cut res stack rv", defaults=(None,) * 5)
+                            "limit cut res stack rv nh ch depth fn", defaults=(None,) * 9)
 
 
 class TraceLimit(Exception):
@@ -17,6 +19,14 @@ class TraceLimit(Exception):
 
 
 def source_lines(func):
+    """func: 1 hàm hoặc tuple nhiều hàm (ghép lại, cách nhau 1 dòng trống không đánh số)."""
+    if isinstance(func, (tuple, list)):
+        out = []
+        for i, f in enumerate(func):
+            if i:
+                out.append((None, ""))
+            out.extend(source_lines(f))
+        return out
     src, start = inspect.getsourcelines(func)
     out = []
     for i, line in enumerate(src):
@@ -29,8 +39,8 @@ def source_lines(func):
     return out
 
 
-def item(n):
-    return n.state, getattr(n, "path_cost", None)
+def item(n, key="path_cost"):
+    return n.state, getattr(n, key, None)
 
 
 def ret_label(v):
@@ -43,10 +53,17 @@ def ret_label(v):
 
 def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False,
                traced=None, stack=False):
-    """traced: hàm cần ghi lại từng dòng (mặc định chính là func). Với DLS, func là DLS
-    còn traced là Recursive_DLS. stack=True: ghi lại chuỗi node gốc -> node hiện tại."""
+    """traced: hàm (hoặc tuple các hàm) cần ghi lại từng dòng (mặc định chính là func).
+    Với DLS, func là DLS còn traced là Recursive_DLS; với IDS, traced gồm cả IDS, DLS,
+    Recursive_DLS. stack=True: ghi lại chuỗi node gốc -> node hiện tại.
+    priority: tên thuộc tính dùng để sắp frontier (path_cost / h / f), True = path_cost."""
     kwargs = kwargs or {}
-    code = (traced or func).__code__
+    traced = traced or func
+    if not isinstance(traced, (tuple, list)):
+        traced = (traced,)
+    codes = {f.__code__ for f in traced}
+    key = "path_cost" if priority is True else (priority or "path_cost")
+    cur_depth = [None]
     events = []
     stopped = [False]
     last_node = [None, ()]
@@ -67,13 +84,13 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
                 sig = tuple(map(id, frontier))
                 if sig != order_cache[0]:
                     order_cache[0] = sig
-                    order_cache[1] = sorted(frontier, key=attrgetter("path_cost"))
+                    order_cache[1] = sorted(frontier, key=attrgetter(key))
                 items = order_cache[1]
             if flen <= 2 * SHOW:
-                fhead = tuple(map(item, items))
+                fhead = tuple(item(n, key) for n in items)
             else:
-                fhead = tuple(map(item, items[:SHOW]))
-                ftail = tuple(map(item, items[-SHOW:]))
+                fhead = tuple(item(n, key) for n in items[:SHOW])
+                ftail = tuple(item(n, key) for n in items[-SHOW:])
 
         elen, erecent = 0, ()
         if explored is not None:
@@ -94,6 +111,9 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
                 ftail = prev.ftail
             if erecent == prev.erecent:
                 erecent = prev.erecent
+
+        if "depth" in L:
+            cur_depth[0] = L["depth"]
 
         st = ()
         if stack and node is not None:
@@ -119,7 +139,9 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
                      ret=ret, found=found,
                      limit=L.get("limit"), cut=L.get("cutoff_occurred"),
                      res=ret_label(L.get("result")), stack=st,
-                     rv=ret_value[0] if ret else None)
+                     rv=ret_value[0] if ret else None,
+                     nh=getattr(node, "h", None), ch=getattr(child, "h", None),
+                     depth=cur_depth[0], fn=frame.f_code.co_name)
 
     ret_value = [None]
 
@@ -139,7 +161,7 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
         return local_trace
 
     def global_trace(frame, event, arg):
-        return local_trace if frame.f_code is code else None
+        return local_trace if frame.f_code in codes else None
 
     truncated = False
     sys.settrace(global_trace)

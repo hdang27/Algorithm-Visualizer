@@ -15,9 +15,12 @@ from types import SimpleNamespace
 
 import pygame
 
+import astar
 import bfs
 import dfs
 import dls
+import gbfs
+import ids
 import ucs
 import problems as P
 import scaling as gfx
@@ -32,12 +35,21 @@ SPEEDS = [0.5, 1, 2, 4, 8, 16, 32, 64, 128]
 
 DLS_DEFAULT_LIMIT = {"puzzle": 2, "vacuum": 3}   # giống DLS.ipynb
 DLS_MAX_LIMIT = 31
-ALGOS = ("BFS", "DFS", "UCS", "DLS")
-MODULES = {"BFS": bfs, "DFS": dfs, "UCS": ucs, "DLS": dls}
-TRACED_FUNC = {"DLS": dls.Recursive_DLS}   # DLS: ghi lại hàm đệ quy, không phải hàm bọc
-FRONTIER_KIND = {"BFS": "(Queue)", "DFS": "(Stack)", "UCS": "(PQ)"}
+ALGOS = ("BFS", "DFS", "UCS", "DLS", "IDS", "GBFS", "A*")
+MODULES = {"BFS": bfs, "DFS": dfs, "UCS": ucs, "DLS": dls, "IDS": ids, "GBFS": gbfs, "A*": astar}
+FUNC_NAME = {"A*": "A_Star"}                 # tên hàm trong module (mặc định = tên thuật toán)
+# DLS: ghi lại hàm đệ quy, không phải hàm bọc. IDS: ghi lại cả 3 hàm IDS -> DLS -> Recursive_DLS
+TRACED_FUNC = {"DLS": dls.Recursive_DLS, "IDS": (ids.DLS, ids.Recursive_DLS, ids.IDS)}
+RECURSIVE = ("DLS", "IDS")                   # không có frontier/explored, trace theo call stack
+USES_COST = ("UCS", "A*")                    # có action_cost
+USES_H = ("GBFS", "A*")                      # có heuristic
+PQ_KEY = {"UCS": ("path_cost", "g"), "GBFS": ("h", "h"), "A*": ("f", "f")}   # thuộc tính sắp frontier
+FRONTIER_KIND = {"BFS": "(Queue)", "DFS": "(Stack)", "UCS": "(PQ)", "GBFS": "(PQ)", "A*": "(PQ)"}
 ALGO_HINT = {"BFS": "Frontier: Queue (FIFO)", "DFS": "Frontier: Stack (LIFO)",
-             "UCS": "Frontier: Priority queue theo g"}
+             "UCS": "Frontier: Priority queue theo g",
+             "IDS": "Gọi DLS với limit = 0, 1, 2, ...",
+             "GBFS": "Frontier: Priority queue theo h",
+             "A*": "Frontier: Priority queue theo f = g + h"}
 
 C = SimpleNamespace(
     BG=(8, 8, 8), PANEL=(18, 18, 18), BORDER=(48, 48, 48), TEXT=(240, 240, 240),
@@ -158,7 +170,7 @@ class App:
     def __init__(self):
         gfx.enable_dpi_awareness()
         pygame.init()
-        pygame.display.set_caption("BFS / DFS / UCS / DLS Visualizer - 8-Puzzle & Vacuum Robot")
+        pygame.display.set_caption("BFS / DFS / UCS / DLS / IDS / GBFS / A* Visualizer - 8-Puzzle & Vacuum Robot")
         gfx.set_scale(gfx.choose_scale(W, H))
         self.screen = gfx.Canvas(pygame.display.set_mode((gfx.sc(W), gfx.sc(H))))
         self.clock = pygame.time.Clock()
@@ -205,21 +217,26 @@ class App:
         half = (w - 10) // 2
         self.btn_puzzle = Button((x, 80, half, 36), "8-Puzzle", lambda: self.set_mode("puzzle"))
         self.btn_vacuum = Button((x + half + 10, 80, half, 36), "Vacuum", lambda: self.set_mode("vacuum"))
-        quarter = (w - 18) // 4
+        # 2 hàng nút thuật toán: BFS DFS UCS DLS / IDS GBFS A*
         self.algo_btns = {}
-        for i, a in enumerate(ALGOS):
-            bx = x + i * (quarter + 6)
-            bw_a = quarter if i < len(ALGOS) - 1 else x + w - bx
-            self.algo_btns[a] = Button((bx, 146, bw_a, 34), a, lambda a=a: self.set_algo(a))
+        rows = (ALGOS[:4], ALGOS[4:])
+        for ri, row in enumerate(rows):
+            n = len(row)
+            bw_r = (w - 6 * (n - 1)) // n
+            for i, a in enumerate(row):
+                bx = x + i * (bw_r + 6)
+                bw_a = bw_r if i < n - 1 else x + w - bx
+                self.algo_btns[a] = Button((bx, 146 + ri * 38, bw_a, 32), a,
+                                           lambda a=a: self.set_algo(a))
         # Chọn limit cho DLS (chỉ hiện khi đang chọn DLS)
-        self.btn_lim_minus = Button((x + w - 104, 188, 32, 30), "-", lambda: self.change_limit(-1))
-        self.btn_lim_plus = Button((x + w - 32, 188, 32, 30), "+", lambda: self.change_limit(1))
-        self.btn_solve = Button((x, 228, w, 40), "Giải", self.solve, kind="primary")
-        self.btn_shuffle = Button((x, 276, half, 32), "Xáo trộn", self.shuffle)
-        self.btn_reset = Button((x + half + 10, 276, half, 32), "Mặc định", self.reset_initial)
+        self.btn_lim_minus = Button((x + w - 104, 226, 32, 30), "-", lambda: self.change_limit(-1))
+        self.btn_lim_plus = Button((x + w - 32, 226, 32, 30), "+", lambda: self.change_limit(1))
+        self.btn_solve = Button((x, 266, w, 40), "Giải", self.solve, kind="primary")
+        self.btn_shuffle = Button((x, 314, half, 32), "Xáo trộn", self.shuffle)
+        self.btn_reset = Button((x + half + 10, 314, half, 32), "Mặc định", self.reset_initial)
 
         bw = (w - 4 * 6) // 5
-        y = 342
+        y = 380
         self.btn_first = Button((x, y, bw, 36), "|<", self.go_first)
         self.btn_prev = Button((x + (bw + 6), y, bw, 36), "<", self.go_prev)
         self.btn_play = Button((x + 2 * (bw + 6), y, bw, 36), "Chạy", self.toggle_play)
@@ -406,7 +423,7 @@ class App:
 
     def _worker(self, mode, algo, init, goal, limit):
         module = MODULES[algo]
-        func = getattr(module, algo)
+        func = getattr(module, FUNC_NAME.get(algo, algo))
         if algo == "DLS":
             kwargs = {"limit": limit}
         else:
@@ -415,11 +432,17 @@ class App:
 
         if mode == "puzzle":
             base_actions, result_fn = P.get_actions_8puzzle, P.get_result_8puzzle
-            cost_fn = P.get_cost_8puzzle
+            cost_fn, h_fn = P.get_cost_8puzzle, P.h_8puzzle
         else:
-            base_actions, result_fn = P.get_actions_vacuum, P.get_result_vacuum
-            cost_fn = P.get_cost_vacuum
-        extra = {"action_cost": cost_fn} if algo == "UCS" else {}
+            # IDS.ipynb dùng tập hành động riêng cho robot (Suck + đi sang phòng còn lại)
+            base_actions = P.get_actions_vacuum_ids if algo == "IDS" else P.get_actions_vacuum
+            result_fn = P.get_result_vacuum
+            cost_fn, h_fn = P.get_cost_vacuum, P.h_vacuum
+        extra = {}
+        if algo in USES_H:
+            extra["heuristic"] = h_fn
+        if algo in USES_COST:
+            extra["action_cost"] = cost_fn
 
         def actions_fn(state):
             if self.cancel_flag:
@@ -442,10 +465,10 @@ class App:
             return
         elapsed = time.perf_counter() - t0
 
-        # DLS trả về dict khi tìm thấy, "cutoff"/"failure" khi không; các thuật toán khác trả về None
+        # DLS/IDS trả về dict khi tìm thấy, "cutoff"/"failure" khi không; các thuật toán khác trả về None
         found = isinstance(res, dict)
         status = None if found else (res if isinstance(res, str) else None)
-        if not found and algo != "DLS":
+        if not found and algo not in RECURSIVE:
             self.pending = {"mode": mode, "algo": algo, "found": False,
                             "expanded": expanded[0], "time": elapsed}
             return
@@ -462,8 +485,9 @@ class App:
             # DLS không tìm thấy: vẫn giữ trace để xem vì sao cutoff/failure
             acts, path = [], [init]
         costs = [cost_fn(path[i], a, path[i + 1]) for i, a in enumerate(acts)]
+        hs = [h_fn(s) for s in path]
 
-        # Chạy lại chính hàm BFS/DFS/UCS dưới sys.settrace để ghi lại từng dòng code
+        # Chạy lại chính hàm tìm kiếm dưới sys.settrace để ghi lại từng dòng code
         # (chạy riêng, sau khi đã đo thời gian, nên không ảnh hưởng số liệu ở trên)
         def trace_actions(state):
             if self.cancel_flag:
@@ -475,16 +499,17 @@ class App:
         traced = TRACED_FUNC.get(algo, func)
         try:
             events, truncated = tracer.run_traced(func, (trace_problem,), kwargs,
-                                                  priority=algo == "UCS",
-                                                  traced=traced, stack=algo == "DLS")
+                                                  priority=PQ_KEY.get(algo, (None,))[0],
+                                                  traced=traced, stack=algo in RECURSIVE)
         except Cancelled:
             self.pending = {"cancelled": True}
             return
 
         self.pending = {"mode": mode, "algo": algo, "found": found, "path": path,
-                        "actions": acts, "costs": costs, "cost": sum(costs),
+                        "actions": acts, "costs": costs, "cost": sum(costs), "hs": hs,
                         "expanded": expanded[0], "time": elapsed,
                         "limit": limit if algo == "DLS" else None, "status": status,
+                        "depth": len(path) - 1 if algo == "IDS" and found else None,
                         "trace": events, "trace_src": tracer.source_lines(traced),
                         "trace_truncated": truncated}
 
@@ -508,7 +533,8 @@ class App:
         elif r.get("status") == dls.CUTOFF:
             self.message = f"Cutoff (limit = {r['limit']})"
         elif r.get("status") == dls.FAILURE:
-            self.message = f"Failure (limit = {r['limit']})"
+            self.message = (f"Failure (limit = {r['limit']})" if r["algo"] == "DLS"
+                            else "Failure: không có lời giải")
         else:
             self.message = "Không tìm thấy lời giải!"
 
@@ -644,67 +670,73 @@ class App:
         self.text("Bài toán", (20, 58), self.f_small, C.MUTED)
         self.text("Thuật toán", (20, 124), self.f_small, C.MUTED)
         if self.algo == "DLS":
-            self.text("Limit (độ sâu tối đa)", (20, 193), self.f_small, C.MUTED)
-            lim_box = pygame.Rect(SIDEBAR_W - 20 - 68, 188, 32, 30)
+            self.text("Limit (độ sâu tối đa)", (20, 231), self.f_small, C.MUTED)
+            lim_box = pygame.Rect(SIDEBAR_W - 20 - 68, 226, 32, 30)
             self.text(str(self.dls_limit[self.mode]), lim_box.center, self.f_h, C.ACCENT, center=True)
         else:
-            self.text(ALGO_HINT[self.algo], (20, 193), self.f_small, C.MUTED)
-        self.text("Điều khiển lời giải", (20, 320), self.f_small, C.MUTED)
+            self.text(ALGO_HINT[self.algo], (20, 231), self.f_small, C.MUTED)
+        self.text("Điều khiển lời giải", (20, 358), self.f_small, C.MUTED)
 
         sp = SPEEDS[self.speed_idx]
         unit = "dòng/giây" if self.in_trace() else "bước/giây"
-        self.text(f"Tốc độ: {sp:g} {unit}", (SIDEBAR_W // 2, 401), self.f, center=True)
+        self.text(f"Tốc độ: {sp:g} {unit}", (SIDEBAR_W // 2, 439), self.f, center=True)
 
         mouse = gfx.mouse_pos()
         for b in self.buttons:
             b.draw(self.screen, self.f, mouse, self.f_small)
 
-        # Thông tin kết quả
-        y = 430
+        # Thông tin kết quả: bảng gọn, mỗi thuật toán 1 dòng
+        y = 468
         gfx.line(self.screen, C.BORDER, (20, y), (SIDEBAR_W - 20, y))
         y += 10
         self.text("Kết quả", (20, y), self.f_h)
-        y += 28
         if self.searching:
             el = time.perf_counter() - self.search_start
             dots = "." * (int(el * 3) % 4)
-            self.text(f"Đang tìm kiếm{dots}", (20, y), self.f, C.ORANGE)
-            self.text(f"{el:.1f}s", (SIDEBAR_W - 20, y), self.f, C.MUTED, right=True)
-            y += 24
+            self.text(f"Đang tìm kiếm{dots} {el:.1f}s", (SIDEBAR_W - 20, y + 2), self.f_small,
+                      C.ORANGE, right=True)
         elif self.message:
             col = C.ORANGE if self.message.startswith("Cutoff") else C.RED
-            self.text(self.message, (20, y), self.f, col)
-            y += 24
+            self.text(self.message, (SIDEBAR_W - 20, y + 2), self.f_small, col, right=True)
+        y += 30
 
+        x0, x1 = 20, SIDEBAR_W - 20
+        c_step, c_cost, c_exp = x0 + 114, x0 + 146, x0 + 212      # cạnh phải của từng cột
+        self.text("Thuật toán", (x0 + 8, y), self.f_small, C.MUTED)
+        self.text("Bước", (c_step, y), self.f_small, C.MUTED, right=True)
+        self.text("g", (c_cost, y), self.f_small, C.MUTED, right=True)
+        self.text("Mở rộng", (c_exp, y), self.f_small, C.MUTED, right=True)
+        self.text("ms", (x1 - 8, y), self.f_small, C.MUTED, right=True)
+        y += 22
+        row_h = 25
         for algo in ALGOS:
             r = self.history.get((self.mode, algo))
-            box = pygame.Rect(20, y, SIDEBAR_W - 40, 50)
+            row = pygame.Rect(x0, y, x1 - x0, row_h - 2)
             sel = algo == self.algo
-            gfx.rect(self.screen, C.ACCENT_LIGHT if sel else C.BOX, box, border_radius=8)
-            gfx.rect(self.screen, C.ACCENT if sel else C.BORDER, box, 1, border_radius=8)
+            gfx.rect(self.screen, C.ACCENT_LIGHT if sel else C.BOX, row, border_radius=6)
+            if sel:
+                gfx.rect(self.screen, C.ACCENT, row, 1, border_radius=6)
             name = algo
             if algo == "DLS":
                 lim = r["limit"] if r is not None and r.get("limit") is not None else self.dls_limit[self.mode]
-                name += f" (limit={lim})"
-            self.text(name, (box.x + 12, box.y + 4), self.f_h, C.ACCENT if sel else C.TEXT)
+                name += f" ({lim})"
+            ty = y + 3
+            self.text(name, (x0 + 8, ty), self.f_small, C.ACCENT if sel else C.TEXT)
             if r is None:
-                self.text("Chưa chạy", (box.x + 12, box.y + 27), self.f_small, C.MUTED)
+                self.text("Chưa chạy", (c_exp, ty), self.f_small, C.DISABLED_FG, right=True)
             else:
-                self.text(f"{r['time'] * 1000:.1f} ms", (box.right - 12, box.y + 7), self.f_small,
-                          C.MUTED, right=True)
+                self.text(f"{r['time'] * 1000:.1f}", (x1 - 8, ty), self.f_small, C.MUTED, right=True)
+                self.text(str(r["expanded"]), (c_exp, ty), self.f_small, C.TEXT, right=True)
                 if r["found"]:
-                    line = f"Bước: {len(r['actions'])}  •  Mở rộng: {r['expanded']}"
-                    if algo == "UCS":
-                        line += f"  •  g={r['cost']}"
-                    self.text(line, (box.x + 12, box.y + 27), self.f_small)
+                    self.text(str(len(r["actions"])), (c_step, ty), self.f_small, C.TEXT, right=True)
+                    if algo in USES_COST:
+                        self.text(str(r["cost"]), (c_cost, ty), self.f_small, C.TEXT, right=True)
                 elif r.get("status"):
-                    self.text(f"{r['status'].capitalize()}", (box.x + 12, box.y + 27), self.f_small,
-                              C.ORANGE if r["status"] == dls.CUTOFF else C.RED)
-                    self.text(f"Mở rộng: {r['expanded']}", (box.right - 12, box.y + 27), self.f_small,
-                              C.MUTED, right=True)
+                    self.text(r["status"].capitalize(), (c_cost, ty), self.f_small,
+                              C.ORANGE if r["status"] == dls.CUTOFF else C.RED, right=True)
                 else:
-                    self.text("Không tìm thấy lời giải", (box.x + 12, box.y + 27), self.f_small, C.RED)
-            y += 56
+                    self.text("Không có", (c_cost, ty), self.f_small, C.RED, right=True)
+            y += row_h
 
 
     def current_states(self):
@@ -734,7 +766,9 @@ class App:
         if self.result and not self.result["found"]:
             st = self.result.get("status")
             lim = self.result.get("limit")
-            if st == dls.CUTOFF:
+            if self.result["algo"] == "IDS":
+                sub = "IDS  •  Failure: không có lời giải  •  xem Trace code"
+            elif st == dls.CUTOFF:
                 sub = f"DLS  •  Cutoff: chưa tìm thấy lời giải với limit = {lim}  •  xem Trace code"
             else:
                 sub = f"DLS  •  Failure: không có lời giải với limit = {lim}  •  xem Trace code"
@@ -743,8 +777,10 @@ class App:
             n = len(self.result["path"]) - 1
             act = self.result["actions"][self.step - 1] if self.step > 0 else "Bắt đầu"
             sub = f"{self.algo}  •  Bước {self.step}/{n}  •  Hành động: {act}"
-            if self.algo == "UCS":
+            if self.algo in USES_COST:
                 sub += f"  •  g = {sum(self.result['costs'][:self.step])}"
+            if self.algo in USES_H:
+                sub += f"  •  h = {self.result['hs'][self.step]}"
             if self.step == n:
                 sub += "  •  ĐẠT ĐÍCH"
             self.text(sub, (m.x + 20, m.y + 54), self.f, C.ACCENT)
@@ -804,8 +840,12 @@ class App:
         gfx.rect(self.screen, C.TILE, (lx, ly + 26, 16, 16), border_radius=4)
         self.text("Ô chưa đúng vị trí", (lx + 24, ly + 24), self.f_small, C.MUTED)
         self.text("Hành động = hướng di chuyển của ô trống", (lx, ly + 52), self.f_small, C.MUTED)
-        if self.algo == "UCS":
-            self.text("Chi phí: Up/Down = 1, Left/Right = 2", (lx, ly + 74), self.f_small, C.MUTED)
+        hy = ly + 74
+        if self.algo in USES_COST:
+            self.text("Chi phí: Up/Down = 1, Left/Right = 2", (lx, hy), self.f_small, C.MUTED)
+            hy += 22
+        if self.algo in USES_H:
+            self.text("h(n) = số ô sai vị trí (trừ ô trống)", (lx, hy), self.f_small, C.MUTED)
     def draw_vacuum(self):
         s0, s1, t = self.current_states()
         rooms = self.room_rects()
@@ -863,10 +903,17 @@ class App:
         ty = rooms[0].bottom + 40
         self.text(f"Trạng thái: {st}", (m.centerx, ty), self.f_h, center=True)
         self.text("Đích: ('A','C','C') hoặc ('B','C','C')", (m.centerx, ty + 30), self.f, C.MUTED, center=True)
-        self.text("Mỗi lượt robot làm 1 trong 3 hành động: Left, Right, Suck", (m.centerx, ty + 56),
-                  self.f, C.MUTED, center=True)
-        if self.algo == "UCS":
-            self.text("Chi phí: Suck = 1, Left/Right = 2", (m.centerx, ty + 82), self.f, C.MUTED, center=True)
+        if self.algo == "IDS":
+            acts_hint = "Hành động (IDS): ở A: Suck, Right  •  ở B: Suck, Left"
+        else:
+            acts_hint = "Mỗi lượt robot làm 1 trong 3 hành động: Left, Right, Suck"
+        self.text(acts_hint, (m.centerx, ty + 56), self.f, C.MUTED, center=True)
+        hy = ty + 82
+        if self.algo in USES_COST:
+            self.text("Chi phí: Suck = 1, Left/Right = 2", (m.centerx, hy), self.f, C.MUTED, center=True)
+            hy += 26
+        if self.algo in USES_H:
+            self.text("h(n) = số phòng còn bẩn", (m.centerx, hy), self.f, C.MUTED, center=True)
 
     def draw_robot(self, x, y, sucking):
         tt = pygame.time.get_ticks() / 1000
@@ -901,7 +948,8 @@ class App:
                 elif tok in ("Node", "Queue", "Stack", "enqueue", "dequeue", "push", "pop",
                              "is_empty", "child_node", "solution", "set", "len",
                              "PriorityQueue", "find_in_frontier", "heapq", "heapify",
-                             "Recursive_DLS", "CUTOFF", "FAILURE"):
+                             "Recursive_DLS", "CUTOFF", "FAILURE", "DLS", "IDS",
+                             "itertools", "count", "heuristic"):
                     col = (125, 200, 255)
                 else:
                     col = C.TEXT
@@ -917,8 +965,10 @@ class App:
         events, src = r["trace"], r["trace_src"]
         ev = events[self.tstep]
 
-        is_dls = r["algo"] == "DLS"
+        is_dls = r["algo"] in RECURSIVE
         sub = f"Trace {r['algo']}  •  Dòng {ev.line}  •  {self.tstep + 1}/{len(events)}"
+        if r["algo"] == "IDS" and ev.depth is not None:
+            sub += f"  •  depth = {ev.depth}"
         if is_dls and ev.stack:
             sub += f"  •  Độ sâu {len(ev.stack) - 1}"
         if ev.ret:
@@ -929,8 +979,10 @@ class App:
         box = pygame.Rect(m.x + 16, m.y + 84, m.w - 32, 0)
         gutter = 34
         widest = max((t for _, t in src), key=len)
+        max_h = m.bottom - box.y - 150          # chừa chỗ cho khung giá trị biến bên dưới
         size = 14
-        while size > 10 and mono(size).size(widest)[0] > box.w - gutter - 20:
+        while size > 9 and (mono(size).size(widest)[0] > box.w - gutter - 20
+                            or len(src) * (mono(size).get_linesize() + 1) + 14 > max_h):
             size -= 1
         f = mono(size)
         lh = f.get_linesize() + 1
@@ -939,6 +991,8 @@ class App:
         gfx.rect(self.screen, C.BORDER, box, 1, border_radius=10)
         for i, (ln, text) in enumerate(src):
             y = box.y + 7 + i * lh
+            if ln is None:                      # dòng trống ngăn cách các hàm
+                continue
             cur = ln == ev.line
             if cur:
                 row = pygame.Rect(box.x + 4, y - 1, box.w - 8, lh)
@@ -972,15 +1026,33 @@ class App:
             self.text(str(ev.ng) if ev.node is not None else "—", (x + 56, y0 + 52), self.f_h)
             self.text("child.g", (x, y0 + 84), self.f_mono, C.MUTED)
             self.text(str(ev.cg) if child is not None else "—", (x + 64, y0 + 80), self.f_h)
+        elif r["algo"] == "GBFS":
+            self.text("node.h", (x, y0 + 56), self.f_mono, C.MUTED)
+            self.text(str(ev.nh) if ev.node is not None else "—", (x + 56, y0 + 52), self.f_h)
+            self.text("child.h", (x, y0 + 84), self.f_mono, C.MUTED)
+            self.text(str(ev.ch) if child is not None else "—", (x + 64, y0 + 80), self.f_h)
+        elif r["algo"] == "A*":
+            # f = g + h, hiển thị dạng "f (g+h)"
+            def fgh(g, h):
+                return f"{g + h} ({g}+{h})"
+            self.text("node.f (g+h)", (x, y0 + 52), self.f_mono, C.MUTED)
+            self.text(fgh(ev.ng, ev.nh) if ev.node is not None else "—", (x, y0 + 68), self.f_h)
+            self.text("child.f (g+h)", (x, y0 + 96), self.f_mono, C.MUTED)
+            self.text(fgh(ev.cg, ev.ch) if child is not None else "—", (x, y0 + 112), self.f_h)
         x += 120
         self.trace_state_cell("child.state", child, x, y0)
         if is_dls:
             # result chỉ có nghĩa trong vòng for (giá trị trả về của lời gọi con)
-            res = ev.res if ev.line in loop_lines else None
+            res = ev.res if (ev.line in loop_lines or ev.fn == "IDS") else None
             self.text("result", (m.right - 20, y0), self.f_mono, C.MUTED, right=True)
             self.text(res or "—", (m.right - 20, y0 + 24), self.f_h, self.ret_color(res), right=True)
             if ev.ret:
-                where = "DLS" if len(ev.stack) <= 1 else "lời gọi cha"
+                if ev.fn == "IDS":
+                    where = "người gọi"
+                elif ev.fn == "DLS":
+                    where = "IDS"
+                else:
+                    where = "DLS" if len(ev.stack) <= 1 else "lời gọi cha"
                 self.text(f"return {ev.rv}", (m.right - 20, y0 + 64), self.f_h,
                           self.ret_color(ev.rv), right=True)
                 self.text(f"→ trả về cho {where}", (m.right - 20, y0 + 90), self.f_small,
@@ -1052,6 +1124,14 @@ class App:
         y += 24
         self.text("↑ lời gọi Recursive_DLS hiện tại", (x, y), self.f_small, C.MUTED)
         y += 22
+        is_ids = r["algo"] == "IDS"
+        root_limit = ev.depth if is_ids else r["limit"]
+        if is_ids:
+            self.text(f"IDS: depth = {ev.depth if ev.depth is not None else '—'}", (x, y), self.f_small,
+                      C.ACCENT)
+            y += 20
+            self.text(f"đang chạy: {ev.fn}()", (x, y), self.f_small, C.MUTED)
+            y += 22
         self.text("d", (x, y), self.f_small, C.MUTED)
         self.text("node.state", (x + 26, y), self.f_small, C.MUTED)
         self.text("limit", (lr.right - 14, y), self.f_small, C.MUTED, right=True)
@@ -1077,23 +1157,31 @@ class App:
                 col = C.ACCENT if cur else C.TEXT
                 self.text(str(k), (x, y), self.f_mono, C.ACCENT if cur else C.DISABLED_FG)
                 self.text(compact_state(s), (x + 26, y), self.f_mono, col)
-                self.text(str(r["limit"] - k), (lr.right - 14, y), self.f_mono, C.MUTED, right=True)
+                if root_limit is not None:
+                    self.text(str(root_limit - k), (lr.right - 14, y), self.f_mono, C.MUTED, right=True)
             y += row_h
 
         y = lr.bottom - 120
         gfx.line(self.screen, C.BORDER, (x, y), (lr.right - 14, y))
         y += 10
-        for ln in ("DLS không dùng frontier/explored:",
-                   "mỗi lời gọi đệ quy là một node,",
-                   "limit giảm 1 khi xuống 1 tầng.",
-                   "Có thể sinh lại trạng thái đã gặp."):
+        if is_ids:
+            notes = ("IDS gọi DLS với depth = 0, 1, 2, ...",
+                     "mỗi vòng duyệt lại từ gốc, dừng khi",
+                     "DLS trả về khác cutoff (lời giải",
+                     "hoặc failure).")
+        else:
+            notes = ("DLS không dùng frontier/explored:",
+                     "mỗi lời gọi đệ quy là một node,",
+                     "limit giảm 1 khi xuống 1 tầng.",
+                     "Có thể sinh lại trạng thái đã gặp.")
+        for ln in notes:
             self.text(ln, (x, y), self.f_small, C.MUTED)
             y += 20
         if r.get("trace_truncated"):
             self.text(f"Chỉ ghi lại {tracer.MAX_EVENTS} dòng đầu tiên.", (x, y), self.f_small, C.ORANGE)
 
     def draw_trace_list(self):
-        if self.result["algo"] == "DLS":
+        if self.result["algo"] in RECURSIVE:
             self.draw_dls_stack()
             return
         lr = self.list_rect()
@@ -1101,7 +1189,8 @@ class App:
         r = self.result
         ev = r["trace"][self.tstep]
         is_queue = r["algo"] != "DFS"
-        is_pq = r["algo"] == "UCS"
+        is_pq = r["algo"] in PQ_KEY
+        pq_name = PQ_KEY[r["algo"]][1] if is_pq else None
         x, y = lr.x + 14, lr.y + 14
         row_h = 21
 
@@ -1111,7 +1200,7 @@ class App:
         self.text(f"{ev.flen} phần tử", (lr.right - 14, y + 2), self.f_small, C.ACCENT, right=True)
         y += 24
         if is_pq:
-            hint = "↑ g nhỏ nhất (dequeue), xếp theo g"
+            hint = f"↑ {pq_name} nhỏ nhất (dequeue), xếp theo {pq_name}"
         elif is_queue:
             hint = "↑ đầu hàng đợi (dequeue)"
         else:
@@ -1141,7 +1230,7 @@ class App:
                 self.text(f"[{i}]", (x, y), self.f_mono, C.DISABLED_FG)
                 self.text(compact_state(s), (x + (34 if is_pq else 48), y), self.f_mono, C.TEXT)
                 if is_pq:
-                    self.text(f"g={g}", (lr.right - 14, y), self.f_mono, C.MUTED, right=True)
+                    self.text(f"{pq_name}={g}", (lr.right - 14, y), self.f_mono, C.MUTED, right=True)
             y += row_h
 
         # --- explored ---

@@ -86,3 +86,27 @@ def get_cost_vacuum(state, action, new_state):
     if action == 'Suck':
         return 1
     return 2
+
+
+# Heuristic h(n) cho GBFS / A*: số ô sai vị trí so với trạng thái đích (không tính ô trống)
+def h_8puzzle(state):
+    count = 0
+    for r in range(3):
+        for c in range(3):
+            if state[r][c] != 0 and state[r][c] != PUZZLE_GOAL[r][c]:
+                count += 1
+    return count
+
+
+# Heuristic h(n) cho GBFS / A*: số phòng còn bẩn
+def h_vacuum(state):
+    pos, status_A, status_B = state
+    return (status_A == 'D') + (status_B == 'D')
+
+
+# Hành động của robot trong IDS.ipynb: chỉ đi được sang phòng còn lại
+def get_actions_vacuum_ids(state):
+    pos = state[0]
+    if pos == 'A':
+        return ['Suck', 'Right']
+    return ['Suck', 'Left']
