@@ -10,8 +10,19 @@ SHOW = 6
 # biến result, chuỗi node từ gốc tới node hiện tại (= call stack), giá trị return
 # nh/ch: h(n) của node/child (GBFS, A*); depth: vòng lặp hiện tại của IDS;
 # fn: tên hàm đang chạy (IDS / DLS / Recursive_DLS)
+# flim/nf/best/bf/alt/succ chỉ dùng cho RBFS: f_limit, node.f, best.state, best.f, alternative,
+# danh sách (state, f) của các successor
 Event = namedtuple("Event", "line node action child d ng cg flen fhead ftail elen erecent ret found "
-                            "limit cut res stack rv nh ch depth fn", defaults=(None,) * 9)
+                            "limit cut res stack rv nh ch depth fn flim nf best bf alt succ",
+                   defaults=(None,) * 15)
+
+
+def fmt_f(v):
+    if v is None:
+        return "—"
+    if v == float("inf"):
+        return "∞"
+    return str(v)
 
 
 class TraceLimit(Exception):
@@ -127,6 +138,13 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
                 st = tuple(reversed(chain))
                 last_node[0], last_node[1] = node, st
 
+        best = L.get("best")
+        succ = L.get("successors")
+        if succ is not None:
+            succ = tuple((n.state, getattr(n, "f", None)) for n in succ)
+            if events and events[-1].succ == succ:
+                succ = events[-1].succ
+
         return Event(line=line,
                      node=node.state if node is not None else None,
                      action=L.get("action"),
@@ -141,7 +159,10 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
                      res=ret_label(L.get("result")), stack=st,
                      rv=ret_value[0] if ret else None,
                      nh=getattr(node, "h", None), ch=getattr(child, "h", None),
-                     depth=cur_depth[0], fn=frame.f_code.co_name)
+                     depth=cur_depth[0], fn=frame.f_code.co_name,
+                     flim=L.get("f_limit"), nf=getattr(node, "f", None),
+                     best=best.state if best is not None else None,
+                     bf=getattr(best, "f", None), alt=L.get("alternative"), succ=succ)
 
     ret_value = [None]
 
@@ -155,8 +176,13 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
             events.append(snapshot(frame, frame.f_lineno))
         elif event == "return":
             # DLS trả về chuỗi "cutoff"/"failure" khi không tìm thấy, dict khi tìm thấy
-            found = arg is not None and not isinstance(arg, str)
-            ret_value[0] = ret_label(arg) or "None"
+            if isinstance(arg, tuple) and len(arg) == 2:
+                # RBFS trả về (lời giải hoặc FAILURE, f)
+                found = arg[0] is not None
+                ret_value[0] = f"({'lời giải' if found else 'FAILURE'}, {fmt_f(arg[1])})"
+            else:
+                found = arg is not None and not isinstance(arg, str)
+                ret_value[0] = ret_label(arg) or "None"
             events.append(snapshot(frame, frame.f_lineno, ret=True, found=found))
         return local_trace
 

@@ -23,6 +23,7 @@ import gbfs
 import ids
 import ucs
 import problems as P
+import rbfs
 import scaling as gfx
 import tracer
 
@@ -35,21 +36,24 @@ SPEEDS = [0.5, 1, 2, 4, 8, 16, 32, 64, 128]
 
 DLS_DEFAULT_LIMIT = {"puzzle": 2, "vacuum": 3}   # giống DLS.ipynb
 DLS_MAX_LIMIT = 31
-ALGOS = ("BFS", "DFS", "UCS", "DLS", "IDS", "GBFS", "A*")
-MODULES = {"BFS": bfs, "DFS": dfs, "UCS": ucs, "DLS": dls, "IDS": ids, "GBFS": gbfs, "A*": astar}
+ALGOS = ("BFS", "DFS", "UCS", "DLS", "IDS", "GBFS", "A*", "RBFS")
+MODULES = {"BFS": bfs, "DFS": dfs, "UCS": ucs, "DLS": dls, "IDS": ids, "GBFS": gbfs, "A*": astar,
+           "RBFS": rbfs}
 FUNC_NAME = {"A*": "A_Star"}                 # tên hàm trong module (mặc định = tên thuật toán)
 # DLS: ghi lại hàm đệ quy, không phải hàm bọc. IDS: ghi lại cả 3 hàm IDS -> DLS -> Recursive_DLS
-TRACED_FUNC = {"DLS": dls.Recursive_DLS, "IDS": (ids.DLS, ids.Recursive_DLS, ids.IDS)}
+TRACED_FUNC = {"DLS": dls.Recursive_DLS, "IDS": (ids.DLS, ids.Recursive_DLS, ids.IDS),
+               "RBFS": (rbfs.RBFS, rbfs.RBFS_Recursive)}
 RECURSIVE = ("DLS", "IDS")                   # không có frontier/explored, trace theo call stack
-USES_COST = ("UCS", "A*")                    # có action_cost
-USES_H = ("GBFS", "A*")                      # có heuristic
+USES_COST = ("UCS", "A*", "RBFS")                  # có action_cost
+USES_H = ("GBFS", "A*", "RBFS")                    # có heuristic
 PQ_KEY = {"UCS": ("path_cost", "g"), "GBFS": ("h", "h"), "A*": ("f", "f")}   # thuộc tính sắp frontier
 FRONTIER_KIND = {"BFS": "(Queue)", "DFS": "(Stack)", "UCS": "(PQ)", "GBFS": "(PQ)", "A*": "(PQ)"}
 ALGO_HINT = {"BFS": "Frontier: Queue (FIFO)", "DFS": "Frontier: Stack (LIFO)",
              "UCS": "Frontier: Priority queue theo g",
              "IDS": "Gọi DLS với limit = 0, 1, 2, ...",
              "GBFS": "Frontier: Priority queue theo h",
-             "A*": "Frontier: Priority queue theo f = g + h"}
+             "A*": "Frontier: Priority queue theo f = g + h",
+             "RBFS": "Đệ quy theo f, giới hạn f_limit"}
 
 C = SimpleNamespace(
     BG=(8, 8, 8), PANEL=(18, 18, 18), BORDER=(48, 48, 48), TEXT=(240, 240, 240),
@@ -170,7 +174,7 @@ class App:
     def __init__(self):
         gfx.enable_dpi_awareness()
         pygame.init()
-        pygame.display.set_caption("BFS / DFS / UCS / DLS / IDS / GBFS / A* Visualizer - 8-Puzzle & Vacuum Robot")
+        pygame.display.set_caption("BFS / DFS / UCS / DLS / IDS / GBFS / A* / RBFS Visualizer - 8-Puzzle & Vacuum Robot")
         gfx.set_scale(gfx.choose_scale(W, H))
         self.screen = gfx.Canvas(pygame.display.set_mode((gfx.sc(W), gfx.sc(H))))
         self.clock = pygame.time.Clock()
@@ -217,7 +221,7 @@ class App:
         half = (w - 10) // 2
         self.btn_puzzle = Button((x, 80, half, 36), "8-Puzzle", lambda: self.set_mode("puzzle"))
         self.btn_vacuum = Button((x + half + 10, 80, half, 36), "Vacuum", lambda: self.set_mode("vacuum"))
-        # 2 hàng nút thuật toán: BFS DFS UCS DLS / IDS GBFS A*
+        # 2 hàng nút thuật toán: BFS DFS UCS DLS / IDS GBFS A* RBFS
         self.algo_btns = {}
         rows = (ALGOS[:4], ALGOS[4:])
         for ri, row in enumerate(rows):
@@ -464,6 +468,8 @@ class App:
             self.pending = {"cancelled": True}
             return
         elapsed = time.perf_counter() - t0
+        if algo == "RBFS":
+            res = res[0]                # RBFS trả về (lời giải hoặc FAILURE, f)
 
         # DLS/IDS trả về dict khi tìm thấy, "cutoff"/"failure" khi không; các thuật toán khác trả về None
         found = isinstance(res, dict)
@@ -500,7 +506,7 @@ class App:
         try:
             events, truncated = tracer.run_traced(func, (trace_problem,), kwargs,
                                                   priority=PQ_KEY.get(algo, (None,))[0],
-                                                  traced=traced, stack=algo in RECURSIVE)
+                                                  traced=traced, stack=algo in RECURSIVE or algo == "RBFS")
         except Cancelled:
             self.pending = {"cancelled": True}
             return
@@ -949,7 +955,8 @@ class App:
                              "is_empty", "child_node", "solution", "set", "len",
                              "PriorityQueue", "find_in_frontier", "heapq", "heapify",
                              "Recursive_DLS", "CUTOFF", "FAILURE", "DLS", "IDS",
-                             "itertools", "count", "heuristic"):
+                             "itertools", "count", "heuristic", "RBFS", "RBFS_Recursive",
+                             "expand", "INFINITY", "min", "max"):
                     col = (125, 200, 255)
                 else:
                     col = C.TEXT
@@ -971,8 +978,11 @@ class App:
             sub += f"  •  depth = {ev.depth}"
         if is_dls and ev.stack:
             sub += f"  •  Độ sâu {len(ev.stack) - 1}"
+        if r["algo"] == "RBFS" and ev.stack:
+            sub += f"  •  Độ sâu {len(ev.stack) - 1}"
         if ev.ret:
-            sub += "  •  return " + (ev.rv if is_dls else ("lời giải" if ev.found else "None"))
+            sub += "  •  return " + (ev.rv if is_dls or r["algo"] == "RBFS"
+                                     else ("lời giải" if ev.found else "None"))
         self.text(sub, (m.x + 20, m.y + 54), self.f, C.ACCENT)
 
         # --- Khung mã nguồn, tô sáng dòng sắp thực thi ---
@@ -1011,6 +1021,9 @@ class App:
         child = ev.child if ev.line in loop_lines else None
 
         y0 = box.bottom + 14
+        if r["algo"] == "RBFS":
+            self.draw_rbfs_vars(ev, m, y0)
+            return
         x = m.x + 20
         self.trace_state_cell("node.state", ev.node, x, y0)
         x += 150
@@ -1060,6 +1073,93 @@ class App:
         elif ev.ret:
             msg, col = ("Tìm thấy đích!", C.GREEN) if ev.found else ("Không có lời giải", C.RED)
             self.text(msg, (m.right - 20, y0 + 30), self.f_h, col, right=True)
+
+    def draw_rbfs_vars(self, ev, m, y0):
+        """Biến của RBFS_Recursive: node, node.f, f_limit, alternative, best."""
+        x = m.x + 20
+        self.trace_state_cell("node.state", ev.node, x, y0)
+        x += 150
+        vals = (("node.f", tracer.fmt_f(ev.nf) if ev.node is not None else "—"),
+                ("f_limit", tracer.fmt_f(ev.flim)),
+                ("alternative", tracer.fmt_f(ev.alt)))
+        for i, (label, val) in enumerate(vals):
+            self.text(label, (x, y0 + i * 42), self.f_mono, C.MUTED)
+            self.text(val, (x, y0 + i * 42 + 16), self.f_h)
+        x += 120
+        self.trace_state_cell("best.state", ev.best, x, y0)
+        self.text("best.f", (x + 126, y0), self.f_mono, C.MUTED)
+        self.text(tracer.fmt_f(ev.bf) if ev.best is not None else "—", (x + 126, y0 + 16), self.f_h)
+        if ev.ret:
+            found = ev.rv is not None and ev.rv.startswith("(lời giải")
+            where = "người gọi" if ev.fn == "RBFS" else ("RBFS" if len(ev.stack) <= 1 else "lời gọi cha")
+            self.text(f"return {ev.rv}", (m.right - 20, y0 + 30), self.f_h,
+                      C.GREEN if found else C.RED, right=True)
+            self.text(f"→ trả về cho {where}", (m.right - 20, y0 + 56), self.f_small, C.MUTED, right=True)
+
+    def draw_rbfs_panel(self):
+        """RBFS không có frontier/explored: hiển thị call stack và các successor của node hiện tại."""
+        lr = self.list_rect()
+        self.panel(lr)
+        r = self.result
+        ev = r["trace"][self.tstep]
+        x, y = lr.x + 14, lr.y + 14
+        row_h = 21
+        stack = ev.stack or ()
+
+        self.text("call stack", (x, y), self.f_h)
+        self.text(f"{len(stack)} lời gọi", (lr.right - 14, y + 2), self.f_small, C.ACCENT, right=True)
+        y += 24
+        self.text("↑ lời gọi RBFS_Recursive hiện tại", (x, y), self.f_small, C.MUTED)
+        y += 22
+        self.text("d", (x, y), self.f_small, C.MUTED)
+        self.text("node.state", (x + 26, y), self.f_small, C.MUTED)
+        y += 22
+
+        split = lr.y + lr.h // 2
+        max_rows = max(2, (split - y) // row_h)
+        rows = list(enumerate(stack))[::-1]
+        hidden = 0
+        if len(rows) > max_rows:
+            hidden = len(rows) - (max_rows - 1)
+            rows = rows[:max_rows - 2] + [None] + rows[-1:]
+        if not rows:
+            self.text("(rỗng)", (x, y), self.f_mono, C.MUTED)
+            y += row_h
+        for item in rows:
+            if item is None:
+                self.text(f"… {hidden} lời gọi nữa …", (x + 26, y), self.f_small, C.MUTED)
+            else:
+                k, s = item
+                cur = k == len(stack) - 1
+                if cur:
+                    gfx.rect(self.screen, C.ACCENT_LIGHT, (x - 6, y - 1, lr.w - 16, row_h), border_radius=4)
+                self.text(str(k), (x, y), self.f_mono, C.ACCENT if cur else C.DISABLED_FG)
+                self.text(compact_state(s), (x + 26, y), self.f_mono, C.ACCENT if cur else C.TEXT)
+            y += row_h
+
+        y = max(y, split) + 10
+        gfx.line(self.screen, C.BORDER, (x, y), (lr.right - 14, y))
+        y += 12
+        succ = ev.succ or ()
+        self.text("successors", (x, y), self.f_h)
+        self.text(f"{len(succ)} node", (lr.right - 14, y + 2), self.f_small, C.ACCENT, right=True)
+        y += 24
+        self.text("best = successor có f nhỏ nhất", (x, y), self.f_small, C.MUTED)
+        y += 24
+        if not succ:
+            self.text("(chưa expand)" if ev.succ is None else "(rỗng)", (x, y), self.f_mono, C.MUTED)
+        for s, fv in succ:
+            is_best = ev.best is not None and s == ev.best
+            if is_best:
+                gfx.rect(self.screen, C.ACCENT_LIGHT, (x - 6, y - 1, lr.w - 16, row_h), border_radius=4)
+            col = C.ACCENT if is_best else C.TEXT
+            self.text(compact_state(s), (x, y), self.f_mono, col)
+            self.text(f"f={tracer.fmt_f(fv)}", (lr.right - 14, y), self.f_mono, C.MUTED, right=True)
+            y += row_h
+
+        if r.get("trace_truncated"):
+            self.text(f"Chỉ ghi lại {tracer.MAX_EVENTS} dòng đầu tiên.", (x, lr.bottom - 28), self.f_small,
+                      C.ORANGE)
 
     @staticmethod
     def ret_color(v):
@@ -1183,6 +1283,9 @@ class App:
     def draw_trace_list(self):
         if self.result["algo"] in RECURSIVE:
             self.draw_dls_stack()
+            return
+        if self.result["algo"] == "RBFS":
+            self.draw_rbfs_panel()
             return
         lr = self.list_rect()
         self.panel(lr)

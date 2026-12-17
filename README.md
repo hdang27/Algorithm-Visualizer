@@ -1,7 +1,7 @@
 # Algorithm Visualizer
 
 An interactive **search algorithm visualizer** written in Python with [pygame](https://www.pygame.org/).
-Run BFS, DFS, UCS, DLS, IDS, GBFS or A* on the 8-Puzzle or the Vacuum Robot problem, step through the solution,
+Run BFS, DFS, UCS, DLS, IDS, GBFS, A* or RBFS on the 8-Puzzle or the Vacuum Robot problem, step through the solution,
 and trace the code line by line as it executes.
 
 ## Repository structure
@@ -19,6 +19,7 @@ Algorithm-Visualizer/
 ├── ids.py             # IDS (Iterative Deepening Search, calls DLS with limit 0, 1, 2, ...)
 ├── gbfs.py            # GBFS (Greedy Best-First Search, priority queue by h)
 ├── astar.py           # A* (priority queue by f = g + h)
+├── rbfs.py            # RBFS (Recursive Best-First Search, recursion with f_limit)
 ├── UCS.ipynb          # UCS notebook with runnable examples
 ├── problems.py        # 8-Puzzle and Vacuum Robot definitions
 ├── tracer.py          # line-by-line tracing for the "Trace code" tab
@@ -27,7 +28,7 @@ Algorithm-Visualizer/
 
 ## Algorithms and problems
 
-The visualizer supports seven search algorithms:
+The visualizer supports eight search algorithms:
 
 | Algorithm | Frontier | What it finds |
 |---|---|---|
@@ -38,9 +39,10 @@ The visualizer supports seven search algorithms:
 | **IDS** (Iterative Deepening Search) | Runs DLS with `limit = 0, 1, 2, ...` | A solution with the **fewest steps**, using DLS's small memory |
 | **GBFS** (Greedy Best-First Search) | Priority queue ordered by heuristic `h(n)` | Heads straight for states that look closest to the goal; fast, but not guaranteed optimal |
 | **A\*** | Priority queue ordered by `f(n) = g(n) + h(n)` | A solution with the **lowest total cost** (with an admissible `h`) |
+| **RBFS** (Recursive Best-First Search) | Recursion (call stack), no `frontier`/`explored`; backs up `f` and stops at `f_limit` | Same answer as A\* (lowest total cost with an admissible `h`), using only linear memory |
 
-Heuristics (GBFS, A*): 8-Puzzle `h(n)` = number of misplaced tiles (blank excluded); Vacuum `h(n)` = number of
-dirty rooms. A* uses the same action costs as UCS. As in `IDS.ipynb`, IDS's vacuum robot can only `Suck`
+Heuristics (GBFS, A*, RBFS): 8-Puzzle `h(n)` = number of misplaced tiles (blank excluded); Vacuum `h(n)` = number of
+dirty rooms. A* and RBFS use the same action costs as UCS. As in `IDS.ipynb`, IDS's vacuum robot can only `Suck`
 or move to the other room.
 
 They run on two problems:
@@ -115,7 +117,7 @@ python visualizer.py
 | `bfs.py` | BFS implementation (`Node`, queue helpers, `BFS(problem)`) |
 | `dfs.py` | DFS implementation (`Node`, stack helpers, `DFS(problem, max_depth)`) |
 | `ucs.py` | UCS implementation (`Node` with `path_cost`, heap-based priority queue, `UCS(problem)`) |
-| `ids.py` / `gbfs.py` / `astar.py` | IDS, GBFS and A* implementations, same code as `IDS.ipynb`, `GBFS.ipynb`, `A_Star.ipynb` |
+| `ids.py` / `gbfs.py` / `astar.py` / `rbfs.py` | IDS, GBFS, A* and RBFS implementations, same code as `IDS.ipynb`, `GBFS.ipynb`, `A_Star.ipynb`, `RBFS.ipynb` |
 | `UCS.ipynb` | Notebook version of UCS with runnable 8-Puzzle and Vacuum examples |
 | `problems.py` | The two problems: initial state, goal, `actions`, `result` and action-cost functions |
 | `tracer.py` | Records every executed line of the search function with `sys.settrace` for the "Trace code" tab |
