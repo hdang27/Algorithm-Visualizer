@@ -110,3 +110,14 @@ def get_actions_vacuum_ids(state):
     if pos == 'A':
         return ['Suck', 'Right']
     return ['Suck', 'Left']
+
+
+# Heuristic h(n) cho Hill Climbing / Simulated Annealing (giống hill-climbing.ipynb):
+# 2 * số phòng bẩn, +1 nếu robot đang ở phòng sạch mà vẫn còn phòng bẩn
+def h_vacuum_local(state):
+    pos, status_A, status_B = state
+    dirty = (status_A == 'D') + (status_B == 'D')
+    current_room = status_A if pos == 'A' else status_B
+    if dirty > 0 and current_room == 'C':
+        return 2 * dirty + 1
+    return 2 * dirty

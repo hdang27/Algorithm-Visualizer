@@ -11,10 +11,13 @@ SHOW = 6
 # nh/ch: h(n) của node/child (GBFS, A*); depth: vòng lặp hiện tại của IDS;
 # fn: tên hàm đang chạy (IDS / DLS / Recursive_DLS)
 # flim/nf/best/bf/alt/succ chỉ dùng cho RBFS: f_limit, node.f, best.state, best.f, alternative,
-# danh sách (state, f) của các successor
+# danh sách (state, f) của các successor (Hill Climbing / SA: (state, VALUE))
+# cur/cv/nb/nv/temp/de/it chỉ dùng cho Hill Climbing / Simulated Annealing: current.state,
+# VALUE(current), neighbor (hoặc next_node).state, VALUE của nó, T, delta_E, t
 Event = namedtuple("Event", "line node action child d ng cg flen fhead ftail elen erecent ret found "
-                            "limit cut res stack rv nh ch depth fn flim nf best bf alt succ",
-                   defaults=(None,) * 15)
+                            "limit cut res stack rv nh ch depth fn flim nf best bf alt succ "
+                            "cur cv nb nv temp de it",
+                   defaults=(None,) * 22)
 
 
 def fmt_f(v):
@@ -127,23 +130,27 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
             cur_depth[0] = L["depth"]
 
         st = ()
-        if stack and node is not None:
-            if node is last_node[0]:
+        top = node if node is not None else L.get("current")
+        if stack and top is not None:
+            if top is last_node[0]:
                 st = last_node[1]
             else:
-                chain, n = [], node
+                chain, n = [], top
                 while n is not None:
                     chain.append(n.state)
                     n = n.parent
                 st = tuple(reversed(chain))
-                last_node[0], last_node[1] = node, st
+                last_node[0], last_node[1] = top, st
 
         best = L.get("best")
         succ = L.get("successors")
         if succ is not None:
-            succ = tuple((n.state, getattr(n, "f", None)) for n in succ)
+            succ = tuple((n.state, getattr(n, "f", getattr(n, "value", None))) for n in succ)
             if events and events[-1].succ == succ:
                 succ = events[-1].succ
+
+        cur = L.get("current")
+        nb = L.get("neighbor", L.get("next_node"))
 
         return Event(line=line,
                      node=node.state if node is not None else None,
@@ -162,7 +169,10 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
                      depth=cur_depth[0], fn=frame.f_code.co_name,
                      flim=L.get("f_limit"), nf=getattr(node, "f", None),
                      best=best.state if best is not None else None,
-                     bf=getattr(best, "f", None), alt=L.get("alternative"), succ=succ)
+                     bf=getattr(best, "f", None), alt=L.get("alternative"), succ=succ,
+                     cur=cur.state if cur is not None else None, cv=getattr(cur, "value", None),
+                     nb=nb.state if nb is not None else None, nv=getattr(nb, "value", None),
+                     temp=L.get("T"), de=L.get("delta_E"), it=L.get("t"))
 
     ret_value = [None]
 
@@ -180,6 +190,10 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
                 # RBFS trả về (lời giải hoặc FAILURE, f)
                 found = arg[0] is not None
                 ret_value[0] = f"({'lời giải' if found else 'FAILURE'}, {fmt_f(arg[1])})"
+            elif isinstance(arg, dict) and "is_goal" in arg:
+                # Hill Climbing / SA luôn trả về dict, is_goal cho biết đã tới đích chưa
+                found = arg["is_goal"]
+                ret_value[0] = "đích" if found else "chưa tới đích"
             else:
                 found = arg is not None and not isinstance(arg, str)
                 ret_value[0] = ret_label(arg) or "None"
