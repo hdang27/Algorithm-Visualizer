@@ -53,6 +53,10 @@ def get_cost_8puzzle(state, action, new_state):
     return 2
 
 
+def get_results_8puzzle(state, action):
+    return [get_result_8puzzle(state, action)]
+
+
 VACUUM_INITIAL = ('A', 'D', 'D')
 
 
@@ -86,6 +90,28 @@ def get_cost_vacuum(state, action, new_state):
     if action == 'Suck':
         return 1
     return 2
+
+
+def get_results_vacuum(state, action):
+    pos, status_A, status_B = state
+
+    if action == 'Suck':
+        if pos == 'A':
+            if status_A == 'D':
+                return [('A', 'C', status_B), ('A', 'C', 'C')]
+            else:
+                return [('A', 'C', status_B), ('A', 'D', status_B)]
+        else:
+            if status_B == 'D':
+                return [('B', status_A, 'C'), ('B', 'C', 'C')]
+            else:
+                return [('B', status_A, 'C'), ('B', status_A, 'D')]
+
+    elif action == 'Left':
+        return [('A', status_A, status_B)]
+
+    elif action == 'Right':
+        return [('B', status_A, status_B)]
 
 
 # Heuristic h(n) cho GBFS / A*: số ô sai vị trí so với trạng thái đích (không tính ô trống)

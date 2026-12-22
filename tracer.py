@@ -14,10 +14,14 @@ SHOW = 6
 # danh sách (state, f) của các successor (Hill Climbing / SA: (state, VALUE))
 # cur/cv/nb/nv/temp/de/it chỉ dùng cho Hill Climbing / Simulated Annealing: current.state,
 # VALUE(current), neighbor (hoặc next_node).state, VALUE của nó, T, delta_E, t
+# aost/aostates/aoplan chỉ dùng cho AND-OR Search: state (OR_SEARCH) hoặc state đang
+# xét trong vòng "for state in states" (AND_SEARCH), danh sách states của AND_SEARCH,
+# conditional_plan đang xây dựng
+# beam chỉ dùng cho Local Beam Search: danh sách (state, VALUE) của k trạng thái đang giữ
 Event = namedtuple("Event", "line node action child d ng cg flen fhead ftail elen erecent ret found "
                             "limit cut res stack rv nh ch depth fn flim nf best bf alt succ "
-                            "cur cv nb nv temp de it",
-                   defaults=(None,) * 22)
+                            "cur cv nb nv temp de it aost aostates aoplan beam",
+                   defaults=(None,) * 26)
 
 
 def fmt_f(v):
@@ -129,6 +133,8 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
         if "depth" in L:
             cur_depth[0] = L["depth"]
 
+        path_loc, state_loc = L.get("path"), L.get("state")
+
         st = ()
         top = node if node is not None else L.get("current")
         if stack and top is not None:
@@ -141,6 +147,22 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
                     n = n.parent
                 st = tuple(reversed(chain))
                 last_node[0], last_node[1] = top, st
+        elif stack and isinstance(path_loc, list):
+            st = tuple(path_loc) + ((state_loc,) if state_loc is not None else ())
+
+        states_loc = L.get("states")
+        aostates = beam = None
+        if isinstance(states_loc, list):
+            if states_loc and hasattr(states_loc[0], "state"):
+                beam = tuple(item(n, "value") for n in states_loc)
+                if events and events[-1].beam == beam:
+                    beam = events[-1].beam
+            else:
+                aostates = tuple(states_loc)
+        if events and events[-1].aostates == aostates:
+            aostates = events[-1].aostates
+        cplan_loc = L.get("conditional_plan")
+        aoplan = dict(cplan_loc) if isinstance(cplan_loc, dict) else None
 
         best = L.get("best")
         succ = L.get("successors")
@@ -172,7 +194,9 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
                      bf=getattr(best, "f", None), alt=L.get("alternative"), succ=succ,
                      cur=cur.state if cur is not None else None, cv=getattr(cur, "value", None),
                      nb=nb.state if nb is not None else None, nv=getattr(nb, "value", None),
-                     temp=L.get("T"), de=L.get("delta_E"), it=L.get("t"))
+                     temp=L.get("T"), de=L.get("delta_E"), it=L.get("t"),
+                     aost=state_loc if node is None else None, aostates=aostates, aoplan=aoplan,
+                     beam=beam)
 
     ret_value = [None]
 

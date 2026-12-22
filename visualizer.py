@@ -4,7 +4,7 @@
 #   Home / End : Về đầu / Đến cuối
 #   Enter      : Giải
 #   T          : Chuyển giữa tab "Lời giải" và "Trace code"
-#   [ / ]      : Giảm / Tăng limit của DLS
+#   [ / ]      : Giảm / Tăng limit của DLS hoặc k của Local Beam Search
 
 import keyword
 import math
@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pygame
 
+import and_or
 import astar
 import bfs
 import dfs
@@ -23,6 +24,7 @@ import dls
 import hill_climbing
 import gbfs
 import ids
+import local_beam
 import ucs
 import problems as P
 import rbfs
@@ -30,7 +32,7 @@ import simulated_annealing
 import scaling as gfx
 import tracer
 
-W, H = 1200, 740
+W, H = 1200, 780
 SIDEBAR_W = 300
 LIST_W = 320
 TRACE_LIST_W = 270
@@ -39,16 +41,25 @@ SPEEDS = [0.5, 1, 2, 4, 8, 16, 32, 64, 128]
 
 DLS_DEFAULT_LIMIT = {"puzzle": 2, "vacuum": 3}   # giống DLS.ipynb
 DLS_MAX_LIMIT = 31
-ALGOS = ("BFS", "DFS", "UCS", "DLS", "IDS", "GBFS", "A*", "RBFS", "HC", "SA")
+LBS_DEFAULT_K = {"puzzle": 3, "vacuum": 3}       # giống local-beam-search.ipynb
+LBS_MAX_K = 10
+# Mã giả Local Beam Search không có điều kiện dừng khi beam kẹt ở cực đại cục bộ
+# -> worker tự dừng sau chừng này lần mở rộng (không sửa thuật toán)
+LBS_MAX_EXPAND = 3000
+ALGOS = ("BFS", "DFS", "UCS", "DLS", "IDS", "GBFS", "A*", "RBFS", "HC", "SA", "LBS", "AO")
 MODULES = {"BFS": bfs, "DFS": dfs, "UCS": ucs, "DLS": dls, "IDS": ids, "GBFS": gbfs, "A*": astar,
-           "RBFS": rbfs, "HC": hill_climbing, "SA": simulated_annealing}
-FUNC_NAME = {"A*": "A_Star", "HC": "HILL_CLIMBING", "SA": "SIMULATED_ANNEALING"}                 # tên hàm trong module (mặc định = tên thuật toán)
+           "RBFS": rbfs, "HC": hill_climbing, "SA": simulated_annealing, "LBS": local_beam,
+           "AO": and_or}
+FUNC_NAME = {"A*": "A_Star", "HC": "HILL_CLIMBING", "SA": "SIMULATED_ANNEALING",
+             "LBS": "LOCAL_BEAM_SEARCH",
+             "AO": "AND_OR_SEARCH"}                 # tên hàm trong module (mặc định = tên thuật toán)
 # DLS: ghi lại hàm đệ quy, không phải hàm bọc. IDS: ghi lại cả 3 hàm IDS -> DLS -> Recursive_DLS
 TRACED_FUNC = {"DLS": dls.Recursive_DLS, "IDS": (ids.DLS, ids.Recursive_DLS, ids.IDS),
-               "RBFS": (rbfs.RBFS, rbfs.RBFS_Recursive)}
+               "RBFS": (rbfs.RBFS, rbfs.RBFS_Recursive),
+               "AO": (and_or.AND_OR_SEARCH, and_or.OR_SEARCH, and_or.AND_SEARCH)}
 RECURSIVE = ("DLS", "IDS")                   # không có frontier/explored, trace theo call stack
 USES_COST = ("UCS", "A*", "RBFS")                  # có action_cost
-USES_H = ("GBFS", "A*", "RBFS", "HC", "SA")                  # có heuristic
+USES_H = ("GBFS", "A*", "RBFS", "HC", "SA", "LBS")                  # có heuristic
 PQ_KEY = {"UCS": ("path_cost", "g"), "GBFS": ("h", "h"), "A*": ("f", "f")}   # thuộc tính sắp frontier
 FRONTIER_KIND = {"BFS": "(Queue)", "DFS": "(Stack)", "UCS": "(PQ)", "GBFS": "(PQ)", "A*": "(PQ)"}
 ALGO_HINT = {"BFS": "Frontier: Queue (FIFO)", "DFS": "Frontier: Stack (LIFO)",
@@ -58,11 +69,34 @@ ALGO_HINT = {"BFS": "Frontier: Queue (FIFO)", "DFS": "Frontier: Stack (LIFO)",
              "A*": "Frontier: Priority queue theo f = g + h",
              "RBFS": "Đệ quy theo f, giới hạn f_limit",
              "HC": "Đi sang láng giềng có VALUE lớn nhất",
-             "SA": "Nhận bước xấu với xác suất e^(ΔE/T)"}
+             "SA": "Nhận bước xấu với xác suất e^(ΔE/T)",
+             "LBS": "Giữ k trạng thái có VALUE lớn nhất",
+             "AO": "Môi trường không xác định, kế hoạch có điều kiện"}
 # Tìm kiếm cục bộ: VALUE = -h, không có frontier/explored, có thể dừng khi chưa tới đích
-LOCAL = ("HC", "SA")
-FULL_NAME = {"HC": "Hill Climbing", "SA": "Simulated Annealing"}
-LOCAL_FAIL = {"HC": "Kẹt ở cực đại cục bộ", "SA": "Nhiệt độ về 0, chưa tới đích"}
+LOCAL = ("HC", "SA", "LBS")
+FULL_NAME = {"HC": "Hill Climbing", "SA": "Simulated Annealing", "LBS": "Local Beam Search",
+             "AO": "AND-OR Search"}
+LOCAL_FAIL = {"HC": "Kẹt ở cực đại cục bộ", "SA": "Nhiệt độ về 0, chưa tới đích",
+              "LBS": "Beam bị kẹt"}
+
+
+class BeamLimit(tracer.TraceLimit):
+    """Local Beam Search vượt LBS_MAX_EXPAND lần mở rộng. Là TraceLimit nên run_traced
+    dừng êm và vẫn trả về trace đã ghi."""
+
+
+def and_or_path(problem, plan):
+    """Đi theo 1 nhánh đại diện của kế hoạch điều kiện (luôn chọn kết quả đầu tiên
+    của RESULTS khi AND-SEARCH phân nhánh) để có path/actions phục vụ hoạt cảnh."""
+    path, actions = [problem.initial_state], []
+    state = problem.initial_state
+    while plan:
+        action, sub = plan
+        actions.append(action)
+        state = problem.results(state, action)[0]
+        path.append(state)
+        plan = sub[state] if isinstance(sub, dict) else sub
+    return path, actions
 
 C = SimpleNamespace(
     BG=(8, 8, 8), PANEL=(18, 18, 18), BORDER=(48, 48, 48), TEXT=(240, 240, 240),
@@ -183,7 +217,7 @@ class App:
     def __init__(self):
         gfx.enable_dpi_awareness()
         pygame.init()
-        pygame.display.set_caption("BFS / DFS / UCS / DLS / IDS / GBFS / A* / RBFS / HC / SA Visualizer - 8-Puzzle & Vacuum Robot")
+        pygame.display.set_caption("BFS / DFS / UCS / DLS / IDS / GBFS / A* / RBFS / HC / SA / LBS / AND-OR Visualizer - 8-Puzzle & Vacuum Robot")
         gfx.set_scale(gfx.choose_scale(W, H))
         self.screen = gfx.Canvas(pygame.display.set_mode((gfx.sc(W), gfx.sc(H))))
         self.clock = pygame.time.Clock()
@@ -204,6 +238,7 @@ class App:
         self.puzzle_goal = P.PUZZLE_GOAL
         self.vacuum_init = P.VACUUM_INITIAL
         self.dls_limit = dict(DLS_DEFAULT_LIMIT)   # limit của DLS, riêng cho từng bài toán
+        self.lbs_k = dict(LBS_DEFAULT_K)           # k của Local Beam Search, riêng cho từng bài toán
 
         self.result = None            
         self.history = {}             
@@ -230,9 +265,9 @@ class App:
         half = (w - 10) // 2
         self.btn_puzzle = Button((x, 80, half, 36), "8-Puzzle", lambda: self.set_mode("puzzle"))
         self.btn_vacuum = Button((x + half + 10, 80, half, 36), "Vacuum", lambda: self.set_mode("vacuum"))
-        # 2 hàng nút thuật toán: BFS DFS UCS DLS IDS / GBFS A* RBFS HC SA
+        # 2 hàng nút thuật toán: BFS DFS UCS DLS IDS GBFS / A* RBFS HC SA LBS AO
         self.algo_btns = {}
-        rows = (ALGOS[:5], ALGOS[5:])
+        rows = (ALGOS[:6], ALGOS[6:])
         for ri, row in enumerate(rows):
             n = len(row)
             bw_r = (w - 6 * (n - 1)) // n
@@ -240,8 +275,8 @@ class App:
                 bx = x + i * (bw_r + 6)
                 bw_a = bw_r if i < n - 1 else x + w - bx
                 self.algo_btns[a] = Button((bx, 146 + ri * 38, bw_a, 32), a,
-                                           lambda a=a: self.set_algo(a))
-        # Chọn limit cho DLS (chỉ hiện khi đang chọn DLS)
+                                           lambda a=a: self.set_algo(a), small=True)
+        # Chọn limit cho DLS / k cho Local Beam Search (chỉ hiện khi đang chọn 1 trong 2)
         self.btn_lim_minus = Button((x + w - 104, 226, 32, 30), "-", lambda: self.change_limit(-1))
         self.btn_lim_plus = Button((x + w - 32, 226, 32, 30), "+", lambda: self.change_limit(1))
         self.btn_solve = Button((x, 266, w, 40), "Giải", self.solve, kind="primary")
@@ -284,11 +319,13 @@ class App:
         self.btn_vacuum.active = self.mode == "vacuum"
         for a, b in self.algo_btns.items():
             b.active = self.algo == a
-        is_dls = self.algo == "DLS"
-        lim = self.dls_limit[self.mode]
-        self.btn_lim_minus.visible = self.btn_lim_plus.visible = is_dls
-        self.btn_lim_minus.enabled = not self.searching and lim > 0
-        self.btn_lim_plus.enabled = not self.searching and lim < DLS_MAX_LIMIT
+        if self.algo == "LBS":
+            lim, lo, hi = self.lbs_k[self.mode], 1, LBS_MAX_K
+        else:
+            lim, lo, hi = self.dls_limit[self.mode], 0, DLS_MAX_LIMIT
+        self.btn_lim_minus.visible = self.btn_lim_plus.visible = self.algo in ("DLS", "LBS")
+        self.btn_lim_minus.enabled = not self.searching and lim > lo
+        self.btn_lim_plus.enabled = not self.searching and lim < hi
         self.btn_solve.label = "Hủy tìm kiếm" if self.searching else f"Giải bằng {FULL_NAME.get(self.algo, self.algo)}"
         self.btn_play.label = "Dừng" if self.playing else "Chạy"
         has = self.result is not None and not self.searching
@@ -297,6 +334,7 @@ class App:
         for b in (self.btn_puzzle, self.btn_vacuum, *self.algo_btns.values(),
                   self.btn_shuffle, self.btn_reset):
             b.enabled = not self.searching
+        self.btn_puzzle.enabled = self.btn_puzzle.enabled and self.algo != "AO"
         self.btn_shuffle.label = "Xáo trộn" if self.mode == "puzzle" else "Ngẫu nhiên"
 
 
@@ -308,6 +346,8 @@ class App:
     def set_algo(self, a):
         if a != self.algo:
             self.algo = a
+            if a == "AO":
+                self.mode = "vacuum"       # AND-OR chỉ minh họa trên môi trường không xác định
             key = (self.mode, a)
             if key in self.history:
                 self.load_result(self.history[key])
@@ -316,6 +356,15 @@ class App:
 
     def change_limit(self, d):
         if self.searching:
+            return
+        if self.algo == "LBS":
+            old = self.lbs_k[self.mode]
+            new = max(1, min(LBS_MAX_K, old + d))
+            if new == old:
+                return
+            self.lbs_k[self.mode] = new
+            self.history.pop((self.mode, "LBS"), None)
+            self.clear_result(keep_history=True)
             return
         old = self.dls_limit[self.mode]
         new = max(0, min(DLS_MAX_LIMIT, old + d))
@@ -430,27 +479,33 @@ class App:
         self.cancel_flag = False
         self.search_start = time.perf_counter()
         goal = self.puzzle_goal if self.mode == "puzzle" else P.is_goal_vacuum
-        args = (self.mode, self.algo, self.initial_state(), goal, self.dls_limit[self.mode])
+        args = (self.mode, self.algo, self.initial_state(), goal, self.dls_limit[self.mode],
+                self.lbs_k[self.mode])
         self.search_thread = threading.Thread(target=self._worker, args=args, daemon=True)
         self.search_thread.start()
 
-    def _worker(self, mode, algo, init, goal, limit):
+    def _worker(self, mode, algo, init, goal, limit, k):
         module = MODULES[algo]
         func = getattr(module, FUNC_NAME.get(algo, algo))
         if algo == "DLS":
             kwargs = {"limit": limit}
+        elif algo == "LBS":
+            kwargs = {"k": k}
         else:
             kwargs = {}
         expanded = [0]
+        beam_limited = False
 
         if mode == "puzzle":
             base_actions, result_fn = P.get_actions_8puzzle, P.get_result_8puzzle
             cost_fn, h_fn = P.get_cost_8puzzle, P.h_8puzzle
+            results_fn = P.get_results_8puzzle
         else:
             # IDS.ipynb dùng tập hành động riêng cho robot (Suck + đi sang phòng còn lại)
             base_actions = P.get_actions_vacuum_ids if algo == "IDS" else P.get_actions_vacuum
             result_fn = P.get_result_vacuum
             cost_fn, h_fn = P.get_cost_vacuum, P.h_vacuum
+            results_fn = P.get_results_vacuum   # Suck không xác định, dùng cho AND-OR Search
             if algo in LOCAL:
                 h_fn = P.h_vacuum_local      # heuristic riêng như hill-climbing.ipynb
         extra = {}
@@ -463,15 +518,25 @@ class App:
             if self.cancel_flag:
                 raise Cancelled()
             expanded[0] += 1
+            if algo == "LBS" and expanded[0] > LBS_MAX_EXPAND:
+                raise BeamLimit()
             return base_actions(state)
 
-        problem = module.Problem(
-            initial_state=init,
-            goal_condition=goal,
-            actions=actions_fn,
-            result=result_fn,
-            **extra,
-        )
+        if algo == "AO":
+            problem = and_or.Problem(
+                initial_state=init,
+                goal_condition=goal,
+                actions=actions_fn,
+                results=results_fn,
+            )
+        else:
+            problem = module.Problem(
+                initial_state=init,
+                goal_condition=goal,
+                actions=actions_fn,
+                result=result_fn,
+                **extra,
+            )
         if algo == "SA":
             kwargs = {"schedule": simulated_annealing.schedule}
         seed = random.randrange(1 << 30)    # SA: chạy lại khi trace phải ra đúng đường đi cũ
@@ -482,23 +547,37 @@ class App:
         except Cancelled:
             self.pending = {"cancelled": True}
             return
+        except BeamLimit:
+            res, beam_limited = local_beam.FAILURE, True
         elapsed = time.perf_counter() - t0
         if algo == "RBFS":
             res = res[0]                # RBFS trả về (lời giải hoặc FAILURE, f)
 
-        # DLS/IDS trả về dict khi tìm thấy, "cutoff"/"failure" khi không; các thuật toán khác trả về None
-        found = isinstance(res, dict)
-        status = None if found else (res if isinstance(res, str) else None)
-        if algo in LOCAL:
-            # Hill Climbing / SA luôn trả về trạng thái cuối, có thể chưa phải đích
-            found = res["is_goal"]
+        if algo == "AO":
+            # AND-OR-SEARCH trả về kế hoạch điều kiện ([] / [action, plan]) hoặc FAILURE (None)
+            found, status = res is not None, None
+        elif algo == "LBS":
+            # LOCAL_BEAM_SEARCH trả về node đích hoặc FAILURE (None)
+            found = res is not None
             status = None if found else "local"
-        if not found and algo not in RECURSIVE and algo not in LOCAL:
+        else:
+            # DLS/IDS trả về dict khi tìm thấy, "cutoff"/"failure" khi không; các thuật toán khác trả về None
+            found = isinstance(res, dict)
+            status = None if found else (res if isinstance(res, str) else None)
+            if algo in LOCAL:
+                # Hill Climbing / SA luôn trả về trạng thái cuối, có thể chưa phải đích
+                found = res["is_goal"]
+                status = None if found else "local"
+        if not found and algo not in RECURSIVE and algo not in LOCAL and algo != "AO":
             self.pending = {"mode": mode, "algo": algo, "found": False,
                             "expanded": expanded[0], "time": elapsed}
             return
 
-        if found or algo in LOCAL:
+        if algo == "AO":
+            path, acts = (and_or_path(problem, res) if found else ([init], []))
+        elif algo == "LBS":
+            path, acts = (local_beam.solution(res) if found else ([init], []))
+        elif found or algo in LOCAL:
             acts = []
             node = res["goal_node"]
             while node.parent is not None:
@@ -514,27 +593,39 @@ class App:
 
         # Chạy lại chính hàm tìm kiếm dưới sys.settrace để ghi lại từng dòng code
         # (chạy riêng, sau khi đã đo thời gian, nên không ảnh hưởng số liệu ở trên)
+        trace_expanded = [0]
+
         def trace_actions(state):
             if self.cancel_flag:
                 raise Cancelled()
+            trace_expanded[0] += 1
+            if algo == "LBS" and trace_expanded[0] > LBS_MAX_EXPAND:
+                raise BeamLimit()
             return base_actions(state)
 
-        trace_problem = module.Problem(initial_state=init, goal_condition=goal,
-                                       actions=trace_actions, result=result_fn, **extra)
+        if algo == "AO":
+            trace_problem = and_or.Problem(initial_state=init, goal_condition=goal,
+                                           actions=trace_actions, results=results_fn)
+        else:
+            trace_problem = module.Problem(initial_state=init, goal_condition=goal,
+                                           actions=trace_actions, result=result_fn, **extra)
         traced = TRACED_FUNC.get(algo, func)
         random.seed(seed)
         try:
             events, truncated = tracer.run_traced(func, (trace_problem,), kwargs,
                                                   priority=PQ_KEY.get(algo, (None,))[0],
-                                                  traced=traced, stack=algo in RECURSIVE or algo in ("RBFS", *LOCAL))
+                                                  traced=traced,
+                                                  stack=algo in RECURSIVE or algo in ("RBFS", "AO", *LOCAL))
         except Cancelled:
             self.pending = {"cancelled": True}
             return
 
         self.pending = {"mode": mode, "algo": algo, "found": found, "path": path,
                         "actions": acts, "costs": costs, "cost": sum(costs), "hs": hs,
-                        "expanded": expanded[0], "time": elapsed,
+                        "expanded": min(expanded[0], LBS_MAX_EXPAND) if beam_limited else expanded[0],
+                        "time": elapsed,
                         "limit": limit if algo == "DLS" else None, "status": status,
+                        "k": k if algo == "LBS" else None, "beam_limited": beam_limited,
                         "depth": len(path) - 1 if algo == "IDS" and found else None,
                         "trace": events, "trace_src": tracer.source_lines(traced),
                         "trace_truncated": truncated}
@@ -697,10 +788,13 @@ class App:
         self.text("Search Visualizer", (20, 20), self.f_title)
         self.text("Bài toán", (20, 58), self.f_small, C.MUTED)
         self.text("Thuật toán", (20, 124), self.f_small, C.MUTED)
-        if self.algo == "DLS":
-            self.text("Limit (độ sâu tối đa)", (20, 231), self.f_small, C.MUTED)
+        if self.algo in ("DLS", "LBS"):
+            is_dls = self.algo == "DLS"
+            label = "Limit (độ sâu tối đa)" if is_dls else "k (độ rộng beam)"
+            val = self.dls_limit[self.mode] if is_dls else self.lbs_k[self.mode]
+            self.text(label, (20, 231), self.f_small, C.MUTED)
             lim_box = pygame.Rect(SIDEBAR_W - 20 - 68, 226, 32, 30)
-            self.text(str(self.dls_limit[self.mode]), lim_box.center, self.f_h, C.ACCENT, center=True)
+            self.text(str(val), lim_box.center, self.f_h, C.ACCENT, center=True)
         else:
             self.text(ALGO_HINT[self.algo], (20, 231), self.f_small, C.MUTED)
         self.text("Điều khiển lời giải", (20, 358), self.f_small, C.MUTED)
@@ -748,6 +842,9 @@ class App:
             if algo == "DLS":
                 lim = r["limit"] if r is not None and r.get("limit") is not None else self.dls_limit[self.mode]
                 name += f" ({lim})"
+            elif algo == "LBS":
+                kk = r["k"] if r is not None and r.get("k") is not None else self.lbs_k[self.mode]
+                name += f" ({kk})"
             ty = y + 1
             self.text(name, (x0 + 8, ty), self.f_small, C.ACCENT if sel else C.TEXT)
             if r is None:
@@ -799,6 +896,8 @@ class App:
             lim = self.result.get("limit")
             if self.result["algo"] == "IDS":
                 sub = "IDS  •  Failure: không có lời giải  •  xem Trace code"
+            elif self.result["algo"] == "AO":
+                sub = "AND-OR Search  •  FAILURE: không có kế hoạch điều kiện  •  xem Trace code"
             elif st == dls.CUTOFF:
                 sub = f"DLS  •  Cutoff: chưa tìm thấy lời giải với limit = {lim}  •  xem Trace code"
             else:
@@ -959,6 +1058,9 @@ class App:
                           (m.centerx, hy), self.f, C.MUTED, center=True)
             else:
                 self.text("h(n) = số phòng còn bẩn", (m.centerx, hy), self.f, C.MUTED, center=True)
+        if self.algo == "AO":
+            self.text("Suck không xác định: có thể dọn luôn phòng kia, hoặc làm bẩn phòng đang sạch",
+                      (m.centerx, hy), self.f, C.MUTED, center=True)
 
     def draw_robot(self, x, y, sucking):
         tt = pygame.time.get_ticks() / 1000
@@ -996,7 +1098,9 @@ class App:
                              "Recursive_DLS", "CUTOFF", "FAILURE", "DLS", "IDS",
                              "itertools", "count", "heuristic", "RBFS", "RBFS_Recursive",
                              "expand", "INFINITY", "min", "max", "VALUE", "HILL_CLIMBING",
-                             "SIMULATED_ANNEALING", "schedule", "random", "choice", "math", "exp"):
+                             "SIMULATED_ANNEALING", "schedule", "random", "choice", "math", "exp",
+                             "AND_OR_SEARCH", "OR_SEARCH", "AND_SEARCH",
+                             "LOCAL_BEAM_SEARCH", "random_node", "sorted", "extend"):
                     col = (125, 200, 255)
                 else:
                     col = C.TEXT
@@ -1022,6 +1126,12 @@ class App:
             sub += f"  •  t = {ev.it}"
         if r["algo"] == "RBFS" and ev.stack:
             sub += f"  •  Độ sâu {len(ev.stack) - 1}"
+        if r["algo"] == "LBS":
+            sub += f"  •  k = {r['k']}"
+        if r["algo"] == "AO":
+            sub += f"  •  {ev.fn}()"
+            if ev.stack:
+                sub += f"  •  Độ sâu {len(ev.stack) - 1}"
         if ev.ret:
             sub += "  •  return " + (ev.rv if is_dls or r["algo"] in ("RBFS", *LOCAL)
                                      else ("lời giải" if ev.found else "None"))
@@ -1066,8 +1176,14 @@ class App:
         if r["algo"] == "RBFS":
             self.draw_rbfs_vars(ev, m, y0)
             return
+        if r["algo"] == "LBS":
+            self.draw_lbs_vars(ev, m, y0)
+            return
         if r["algo"] in LOCAL:
             self.draw_local_vars(ev, m, y0)
+            return
+        if r["algo"] == "AO":
+            self.draw_and_or_vars(ev, m, y0)
             return
         x = m.x + 20
         self.trace_state_cell("node.state", ev.node, x, y0)
@@ -1168,6 +1284,127 @@ class App:
         if ev.ret:
             self.text(f"return {ev.rv}", (m.right - 20, y0 + 100), self.f_h,
                       C.GREEN if ev.found else C.ORANGE, right=True)
+
+    def draw_and_or_vars(self, ev, m, y0):
+        """Biến của OR_SEARCH / AND_SEARCH: state, path (độ sâu), action, states, conditional_plan."""
+        x = m.x + 20
+        self.trace_state_cell("state", ev.aost, x, y0)
+        x += 150
+        self.text("fn đang chạy", (x, y0), self.f_mono, C.MUTED)
+        self.text(ev.fn or "—", (x, y0 + 16), self.f_h)
+        self.text("độ sâu path", (x, y0 + 48), self.f_mono, C.MUTED)
+        self.text(str(max(0, len(ev.stack) - 1)) if ev.stack else "0", (x, y0 + 64), self.f_h)
+        if ev.fn == "OR_SEARCH":
+            self.text("action", (x, y0 + 96), self.f_mono, C.MUTED)
+            self.text(repr(ev.action) if ev.action is not None else "—", (x, y0 + 112), self.f_h)
+        x += 180
+        states = ev.aostates or ()
+        self.text("states (AND_SEARCH)", (x, y0), self.f_mono, C.MUTED)
+        self.text(", ".join(compact_state(s) for s in states) if states else "—",
+                  (x, y0 + 16), self.f_small)
+        self.text("conditional_plan", (x, y0 + 48), self.f_mono, C.MUTED)
+        done = len(ev.aoplan) if ev.aoplan is not None else 0
+        self.text(f"{done}/{len(states)} đã giải" if states else ("{}" if ev.aoplan is not None else "—"),
+                  (x, y0 + 64), self.f_h)
+        if ev.ret:
+            msg, col = ("Tìm thấy kế hoạch!", C.GREEN) if ev.found else ("FAILURE", C.RED)
+            self.text(f"return: {msg}", (m.right - 20, y0 + 30), self.f_h, col, right=True)
+
+    def draw_lbs_vars(self, ev, m, y0):
+        """Biến của LOCAL_BEAM_SEARCH: node đang xét, k, states (beam), successors."""
+        beam = ev.beam or ()
+        succ = ev.succ or ()
+        x = m.x + 20
+        self.trace_state_cell("node.state", ev.node, x, y0)
+        x += 150
+        val = next((v for s, v in beam + succ if s == ev.node), None) if ev.node is not None else None
+        self.text("VALUE(node)", (x, y0), self.f_mono, C.MUTED)
+        self.text(str(val) if val is not None else "—", (x, y0 + 16), self.f_h)
+        self.text("k", (x, y0 + 42), self.f_mono, C.MUTED)
+        self.text(str(self.result["k"]), (x, y0 + 58), self.f_h)
+        self.text("độ sâu node", (x, y0 + 84), self.f_mono, C.MUTED)
+        self.text(str(len(ev.stack) - 1) if ev.stack else "—", (x, y0 + 100), self.f_h)
+        x += 150
+        best = max((v for _, v in beam), default=None)
+        vals = (("len(states)", str(len(beam)) if ev.beam is not None else "—"),
+                ("len(successors)", str(len(succ)) if ev.succ is not None else "—"),
+                ("VALUE tốt nhất", str(best) if best is not None else "—"))
+        for i, (label, v) in enumerate(vals):
+            self.text(label, (x, y0 + i * 42), self.f_mono, C.MUTED)
+            self.text(v, (x, y0 + i * 42 + 16), self.f_h)
+        if ev.ret:
+            msg, col = ("Tìm thấy đích!", C.GREEN) if ev.found else ("FAILURE", C.RED)
+            self.text(f"return: {msg}", (m.right - 20, y0 + 30), self.f_h, col, right=True)
+
+    def draw_lbs_panel(self):
+        """Local Beam Search giữ k trạng thái: hiển thị beam (states) và successors gom từ cả
+        beam, đánh dấu k successor có VALUE lớn nhất sẽ thành beam mới."""
+        lr = self.list_rect()
+        self.panel(lr)
+        r = self.result
+        ev = r["trace"][self.tstep]
+        x, y = lr.x + 14, lr.y + 14
+        row_h = 21
+        k = r["k"]
+        beam = ev.beam or ()
+        if r["mode"] == "puzzle":
+            def goal_of(s):
+                return s == self.puzzle_goal
+        else:
+            goal_of = P.is_goal_vacuum
+
+        self.text("states (beam)", (x, y), self.f_h)
+        self.text(f"k = {k}", (lr.right - 14, y + 2), self.f_small, C.ACCENT, right=True)
+        y += 24
+        self.text("↑ k trạng thái đang giữ", (x, y), self.f_small, C.MUTED)
+        y += 22
+        self.text("state", (x, y), self.f_small, C.MUTED)
+        self.text("VALUE", (lr.right - 14, y), self.f_small, C.MUTED, right=True)
+        y += 22
+
+        split = lr.y + lr.h // 2
+        if not beam:
+            self.text("(chưa khởi tạo)", (x, y), self.f_mono, C.MUTED)
+            y += row_h
+        for s, v in beam:
+            cur = ev.node is not None and s == ev.node
+            if cur:
+                gfx.rect(self.screen, C.ACCENT_LIGHT, (x - 6, y - 1, lr.w - 16, row_h), border_radius=4)
+            col = C.GREEN if goal_of(s) else (C.ACCENT if cur else C.TEXT)
+            self.text(compact_state(s), (x, y), self.f_mono, col)
+            self.text(str(v), (lr.right - 14, y), self.f_mono, col, right=True)
+            y += row_h
+
+        y = max(y, split) + 10
+        gfx.line(self.screen, C.BORDER, (x, y), (lr.right - 14, y))
+        y += 12
+        succ = ev.succ or ()
+        self.text("successors", (x, y), self.f_h)
+        self.text(f"{len(succ)} node", (lr.right - 14, y + 2), self.f_small, C.ACCENT, right=True)
+        y += 24
+        self.text(f"↑ {k} node VALUE lớn nhất → beam mới", (x, y), self.f_small, C.MUTED)
+        y += 24
+        if not succ:
+            self.text("(chưa expand)" if ev.succ is None else "(rỗng)", (x, y), self.f_mono, C.MUTED)
+        ranked = sorted(succ, key=lambda t: t[1], reverse=True)
+        max_rows = max(1, (lr.bottom - 44 - y) // row_h)
+        for i, (s, v) in enumerate(ranked[:max_rows]):
+            kept = i < k
+            if kept:
+                gfx.rect(self.screen, C.ACCENT_LIGHT, (x - 6, y - 1, lr.w - 16, row_h), border_radius=4)
+            col = C.ACCENT if kept else C.TEXT
+            self.text(compact_state(s), (x, y), self.f_mono, col)
+            self.text(str(v), (lr.right - 14, y), self.f_mono, C.MUTED, right=True)
+            y += row_h
+        if len(ranked) > max_rows:
+            self.text(f"… {len(ranked) - max_rows} node nữa …", (x, y), self.f_small, C.MUTED)
+
+        if r.get("beam_limited"):
+            self.text(f"Dừng sau {LBS_MAX_EXPAND} lần mở rộng: beam kẹt.", (x, lr.bottom - 28),
+                      self.f_small, C.ORANGE)
+        elif r.get("trace_truncated"):
+            self.text(f"Chỉ ghi lại {tracer.MAX_EVENTS} dòng đầu tiên.", (x, lr.bottom - 28), self.f_small,
+                      C.ORANGE)
 
     def draw_local_panel(self):
         """Tìm kiếm cục bộ chỉ giữ current: hiển thị đường đi tới current và các láng giềng."""
@@ -1291,6 +1528,70 @@ class App:
             col = C.ACCENT if is_best else C.TEXT
             self.text(compact_state(s), (x, y), self.f_mono, col)
             self.text(f"f={tracer.fmt_f(fv)}", (lr.right - 14, y), self.f_mono, C.MUTED, right=True)
+            y += row_h
+
+        if r.get("trace_truncated"):
+            self.text(f"Chỉ ghi lại {tracer.MAX_EVENTS} dòng đầu tiên.", (x, lr.bottom - 28), self.f_small,
+                      C.ORANGE)
+
+    def draw_and_or_panel(self):
+        """AND-OR Search không có frontier/explored: hiển thị call stack OR-SEARCH/AND-SEARCH
+        (path + state hiện tại) và các states mà AND-SEARCH đang cần giải."""
+        lr = self.list_rect()
+        self.panel(lr)
+        r = self.result
+        ev = r["trace"][self.tstep]
+        x, y = lr.x + 14, lr.y + 14
+        row_h = 21
+        stack = ev.stack or ()
+
+        self.text("call stack", (x, y), self.f_h)
+        self.text(f"{len(stack)} lời gọi", (lr.right - 14, y + 2), self.f_small, C.ACCENT, right=True)
+        y += 24
+        self.text(f"↑ lời gọi {ev.fn}() hiện tại", (x, y), self.f_small, C.MUTED)
+        y += 22
+        self.text("d", (x, y), self.f_small, C.MUTED)
+        self.text("state", (x + 26, y), self.f_small, C.MUTED)
+        y += 22
+
+        split = lr.y + lr.h // 2
+        max_rows = max(2, (split - y) // row_h)
+        rows = list(enumerate(stack))[::-1]
+        hidden = 0
+        if len(rows) > max_rows:
+            hidden = len(rows) - (max_rows - 1)
+            rows = rows[:max_rows - 2] + [None] + rows[-1:]
+        if not rows:
+            self.text("(rỗng)", (x, y), self.f_mono, C.MUTED)
+            y += row_h
+        for item in rows:
+            if item is None:
+                self.text(f"… {hidden} lời gọi nữa …", (x + 26, y), self.f_small, C.MUTED)
+            else:
+                k, s = item
+                cur = k == len(stack) - 1
+                if cur:
+                    gfx.rect(self.screen, C.ACCENT_LIGHT, (x - 6, y - 1, lr.w - 16, row_h), border_radius=4)
+                self.text(str(k), (x, y), self.f_mono, C.ACCENT if cur else C.DISABLED_FG)
+                self.text(compact_state(s), (x + 26, y), self.f_mono, C.ACCENT if cur else C.TEXT)
+            y += row_h
+
+        y = max(y, split) + 10
+        gfx.line(self.screen, C.BORDER, (x, y), (lr.right - 14, y))
+        y += 12
+        states = ev.aostates or ()
+        self.text("states", (x, y), self.f_h)
+        self.text(f"{len(states)} trạng thái", (lr.right - 14, y + 2), self.f_small, C.ACCENT, right=True)
+        y += 24
+        self.text("↑ mỗi trạng thái cần 1 lời giải con", (x, y), self.f_small, C.MUTED)
+        y += 24
+        if not states:
+            self.text("(không ở trong AND_SEARCH)", (x, y), self.f_mono, C.MUTED)
+        for s in states:
+            done = ev.aoplan is not None and s in ev.aoplan
+            col = C.ACCENT if done else C.TEXT
+            self.text(compact_state(s), (x, y), self.f_mono, col)
+            self.text("đã giải" if done else "chưa giải", (lr.right - 14, y), self.f_mono, C.MUTED, right=True)
             y += row_h
 
         if r.get("trace_truncated"):
@@ -1422,6 +1723,12 @@ class App:
             return
         if self.result["algo"] == "RBFS":
             self.draw_rbfs_panel()
+            return
+        if self.result["algo"] == "AO":
+            self.draw_and_or_panel()
+            return
+        if self.result["algo"] == "LBS":
+            self.draw_lbs_panel()
             return
         if self.result["algo"] in LOCAL:
             self.draw_local_panel()
@@ -1586,9 +1893,9 @@ class App:
                 self.change_speed(1)
             elif e.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
                 self.change_speed(-1)
-            elif e.key == pygame.K_LEFTBRACKET and self.algo == "DLS":
+            elif e.key == pygame.K_LEFTBRACKET and self.algo in ("DLS", "LBS"):
                 self.change_limit(-1)
-            elif e.key == pygame.K_RIGHTBRACKET and self.algo == "DLS":
+            elif e.key == pygame.K_RIGHTBRACKET and self.algo in ("DLS", "LBS"):
                 self.change_limit(1)
 
     def run(self):
