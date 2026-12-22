@@ -20,6 +20,7 @@ import and_or
 import astar
 import bfs
 import dfs
+import dfs_po
 import dls
 import hill_climbing
 import gbfs
@@ -32,7 +33,7 @@ import simulated_annealing
 import scaling as gfx
 import tracer
 
-W, H = 1200, 780
+W, H = 1200, 850
 SIDEBAR_W = 300
 LIST_W = 320
 TRACE_LIST_W = 270
@@ -46,13 +47,21 @@ LBS_MAX_K = 10
 # Mã giả Local Beam Search không có điều kiện dừng khi beam kẹt ở cực đại cục bộ
 # -> worker tự dừng sau chừng này lần mở rộng (không sửa thuật toán)
 LBS_MAX_EXPAND = 3000
-ALGOS = ("BFS", "DFS", "UCS", "DLS", "IDS", "GBFS", "A*", "RBFS", "HC", "SA", "LBS", "AO")
+ALGOS = ("BFS", "DFS", "UCS", "DLS", "IDS", "GBFS", "A*", "RBFS", "HC", "SA", "LBS",
+         "AO", "BFS-SL", "DFS-PO")
+ALGO_ROWS = (ALGOS[:6], ALGOS[6:11], ALGOS[11:])    # 3 hàng nút thuật toán
+# Tìm kiếm trên belief state (BFS-belief-state.ipynb / DFS-belief-state.ipynb)
+BELIEF = ("BFS-SL", "DFS-PO")
+BELIEF_DEFAULT = {"BFS-SL": P.SENSORLESS_INITIAL, "DFS-PO": P.PO_INITIAL}
+VACUUM_ONLY = ("AO", *BELIEF)                        # chỉ minh họa trên Vacuum
+BELIEF_TRACE_LIST_W = 330
+SIDEBAR_DY = 38                                      # thêm 1 hàng nút -> phần dưới dời xuống                            # cột frontier/explored rộng hơn cho belief state
 MODULES = {"BFS": bfs, "DFS": dfs, "UCS": ucs, "DLS": dls, "IDS": ids, "GBFS": gbfs, "A*": astar,
            "RBFS": rbfs, "HC": hill_climbing, "SA": simulated_annealing, "LBS": local_beam,
-           "AO": and_or}
+           "AO": and_or, "BFS-SL": bfs, "DFS-PO": dfs_po}
 FUNC_NAME = {"A*": "A_Star", "HC": "HILL_CLIMBING", "SA": "SIMULATED_ANNEALING",
              "LBS": "LOCAL_BEAM_SEARCH",
-             "AO": "AND_OR_SEARCH"}                 # tên hàm trong module (mặc định = tên thuật toán)
+             "AO": "AND_OR_SEARCH", "BFS-SL": "BFS", "DFS-PO": "DFS"}                 # tên hàm trong module (mặc định = tên thuật toán)
 # DLS: ghi lại hàm đệ quy, không phải hàm bọc. IDS: ghi lại cả 3 hàm IDS -> DLS -> Recursive_DLS
 TRACED_FUNC = {"DLS": dls.Recursive_DLS, "IDS": (ids.DLS, ids.Recursive_DLS, ids.IDS),
                "RBFS": (rbfs.RBFS, rbfs.RBFS_Recursive),
@@ -61,7 +70,9 @@ RECURSIVE = ("DLS", "IDS")                   # không có frontier/explored, tra
 USES_COST = ("UCS", "A*", "RBFS")                  # có action_cost
 USES_H = ("GBFS", "A*", "RBFS", "HC", "SA", "LBS")                  # có heuristic
 PQ_KEY = {"UCS": ("path_cost", "g"), "GBFS": ("h", "h"), "A*": ("f", "f")}   # thuộc tính sắp frontier
-FRONTIER_KIND = {"BFS": "(Queue)", "DFS": "(Stack)", "UCS": "(PQ)", "GBFS": "(PQ)", "A*": "(PQ)"}
+FRONTIER_KIND = {"BFS": "(Queue)", "DFS": "(Stack)", "UCS": "(PQ)", "GBFS": "(PQ)", "A*": "(PQ)",
+                 "BFS-SL": "(Queue)", "DFS-PO": "(Stack)"}
+STACK_ALGOS = ("DFS", "DFS-PO")                      # frontier là Stack (LIFO)
 ALGO_HINT = {"BFS": "Frontier: Queue (FIFO)", "DFS": "Frontier: Stack (LIFO)",
              "UCS": "Frontier: Priority queue theo g",
              "IDS": "Gọi DLS với limit = 0, 1, 2, ...",
@@ -71,11 +82,14 @@ ALGO_HINT = {"BFS": "Frontier: Queue (FIFO)", "DFS": "Frontier: Stack (LIFO)",
              "HC": "Đi sang láng giềng có VALUE lớn nhất",
              "SA": "Nhận bước xấu với xác suất e^(ΔE/T)",
              "LBS": "Giữ k trạng thái có VALUE lớn nhất",
-             "AO": "Môi trường không xác định, kế hoạch có điều kiện"}
+             "AO": "Môi trường không xác định, kế hoạch có điều kiện",
+             "BFS-SL": "Sensorless: BFS trên belief state",
+             "DFS-PO": "Partially observable: DFS trên belief"}
 # Tìm kiếm cục bộ: VALUE = -h, không có frontier/explored, có thể dừng khi chưa tới đích
 LOCAL = ("HC", "SA", "LBS")
 FULL_NAME = {"HC": "Hill Climbing", "SA": "Simulated Annealing", "LBS": "Local Beam Search",
-             "AO": "AND-OR Search"}
+             "AO": "AND-OR Search", "BFS-SL": "BFS Sensorless",
+             "DFS-PO": "DFS Partially Obs."}
 LOCAL_FAIL = {"HC": "Kẹt ở cực đại cục bộ", "SA": "Nhiệt độ về 0, chưa tới đích",
               "LBS": "Beam bị kẹt"}
 
@@ -132,10 +146,18 @@ def mono(size):
 
 
 def compact_state(s):
-    """Viết state 8-puzzle gọn trên 1 dòng: 1 2 3 | 4 _ 6 | 7 5 8"""
+    """Viết state 8-puzzle gọn trên 1 dòng: 1 2 3 | 4 _ 6 | 7 5 8
+    Belief state (frozenset) của Vacuum: {ADD BCD ...} (vị trí robot, phòng A, phòng B)"""
+    if isinstance(s, frozenset):
+        return "{" + " ".join(belief_codes(s)) + "}"
     if isinstance(s[0], tuple):
         return " | ".join(" ".join(str(v) if v else "_" for v in row) for row in s)
     return str(s)
+
+
+def belief_codes(b):
+    """('A', 'D', 'C') -> 'ADC', sắp xếp theo thứ tự cố định."""
+    return ["".join(t) for t in sorted(b)]
 
 
 _scope_cache = {}
@@ -217,7 +239,7 @@ class App:
     def __init__(self):
         gfx.enable_dpi_awareness()
         pygame.init()
-        pygame.display.set_caption("BFS / DFS / UCS / DLS / IDS / GBFS / A* / RBFS / HC / SA / LBS / AND-OR Visualizer - 8-Puzzle & Vacuum Robot")
+        pygame.display.set_caption("BFS / DFS / UCS / DLS / IDS / GBFS / A* / RBFS / HC / SA / LBS / AND-OR / Belief-state Visualizer - 8-Puzzle & Vacuum Robot")
         gfx.set_scale(gfx.choose_scale(W, H))
         self.screen = gfx.Canvas(pygame.display.set_mode((gfx.sc(W), gfx.sc(H))))
         self.clock = pygame.time.Clock()
@@ -237,6 +259,7 @@ class App:
         self.puzzle_init = P.PUZZLE_INITIAL
         self.puzzle_goal = P.PUZZLE_GOAL
         self.vacuum_init = P.VACUUM_INITIAL
+        self.belief_init = dict(BELIEF_DEFAULT)    # belief state ban đầu của BFS-SL / DFS-PO
         self.dls_limit = dict(DLS_DEFAULT_LIMIT)   # limit của DLS, riêng cho từng bài toán
         self.lbs_k = dict(LBS_DEFAULT_K)           # k của Local Beam Search, riêng cho từng bài toán
 
@@ -265,10 +288,9 @@ class App:
         half = (w - 10) // 2
         self.btn_puzzle = Button((x, 80, half, 36), "8-Puzzle", lambda: self.set_mode("puzzle"))
         self.btn_vacuum = Button((x + half + 10, 80, half, 36), "Vacuum", lambda: self.set_mode("vacuum"))
-        # 2 hàng nút thuật toán: BFS DFS UCS DLS IDS GBFS / A* RBFS HC SA LBS AO
+        # 3 hàng nút thuật toán: BFS DFS UCS DLS IDS GBFS / A* RBFS HC SA LBS / AO BFS-SL DFS-PO
         self.algo_btns = {}
-        rows = (ALGOS[:6], ALGOS[6:])
-        for ri, row in enumerate(rows):
+        for ri, row in enumerate(ALGO_ROWS):
             n = len(row)
             bw_r = (w - 6 * (n - 1)) // n
             for i, a in enumerate(row):
@@ -277,14 +299,15 @@ class App:
                 self.algo_btns[a] = Button((bx, 146 + ri * 38, bw_a, 32), a,
                                            lambda a=a: self.set_algo(a), small=True)
         # Chọn limit cho DLS / k cho Local Beam Search (chỉ hiện khi đang chọn 1 trong 2)
-        self.btn_lim_minus = Button((x + w - 104, 226, 32, 30), "-", lambda: self.change_limit(-1))
-        self.btn_lim_plus = Button((x + w - 32, 226, 32, 30), "+", lambda: self.change_limit(1))
-        self.btn_solve = Button((x, 266, w, 40), "Giải", self.solve, kind="primary")
-        self.btn_shuffle = Button((x, 314, half, 32), "Xáo trộn", self.shuffle)
-        self.btn_reset = Button((x + half + 10, 314, half, 32), "Mặc định", self.reset_initial)
+        dy = SIDEBAR_DY
+        self.btn_lim_minus = Button((x + w - 104, 226 + dy, 32, 30), "-", lambda: self.change_limit(-1))
+        self.btn_lim_plus = Button((x + w - 32, 226 + dy, 32, 30), "+", lambda: self.change_limit(1))
+        self.btn_solve = Button((x, 266 + dy, w, 40), "Giải", self.solve, kind="primary")
+        self.btn_shuffle = Button((x, 314 + dy, half, 32), "Xáo trộn", self.shuffle)
+        self.btn_reset = Button((x + half + 10, 314 + dy, half, 32), "Mặc định", self.reset_initial)
 
         bw = (w - 4 * 6) // 5
-        y = 380
+        y = 380 + dy
         self.btn_first = Button((x, y, bw, 36), "|<", self.go_first)
         self.btn_prev = Button((x + (bw + 6), y, bw, 36), "<", self.go_prev)
         self.btn_play = Button((x + 2 * (bw + 6), y, bw, 36), "Chạy", self.toggle_play)
@@ -334,7 +357,10 @@ class App:
         for b in (self.btn_puzzle, self.btn_vacuum, *self.algo_btns.values(),
                   self.btn_shuffle, self.btn_reset):
             b.enabled = not self.searching
-        self.btn_puzzle.enabled = self.btn_puzzle.enabled and self.algo != "AO"
+        self.btn_puzzle.enabled = self.btn_puzzle.enabled and self.algo not in VACUUM_ONLY
+        if self.algo == "BFS-SL":
+            # Sensorless: belief ban đầu luôn là cả 8 trạng thái
+            self.btn_shuffle.enabled = self.btn_reset.enabled = False
         self.btn_shuffle.label = "Xáo trộn" if self.mode == "puzzle" else "Ngẫu nhiên"
 
 
@@ -346,8 +372,8 @@ class App:
     def set_algo(self, a):
         if a != self.algo:
             self.algo = a
-            if a == "AO":
-                self.mode = "vacuum"       # AND-OR chỉ minh họa trên môi trường không xác định
+            if a in VACUUM_ONLY:
+                self.mode = "vacuum"       # AND-OR / belief state chỉ minh họa trên Vacuum
             key = (self.mode, a)
             if key in self.history:
                 self.load_result(self.history[key])
@@ -388,9 +414,21 @@ class App:
             self.history = {}
 
     def initial_state(self):
+        if self.algo in BELIEF:
+            return self.belief_init[self.algo]
         return self.puzzle_init if self.mode == "puzzle" else self.vacuum_init
 
+    def set_belief_init(self, b):
+        """Đổi belief ban đầu: chỉ bỏ kết quả cũ của chính thuật toán này."""
+        self.belief_init[self.algo] = frozenset(b)
+        self.history.pop(("vacuum", self.algo), None)
+        self.clear_result(keep_history=True)
+
     def shuffle(self):
+        if self.algo in BELIEF:
+            k = random.randint(2, len(P.ALL_VACUUM_STATES) - 1)
+            self.set_belief_init(random.sample(P.ALL_VACUUM_STATES, k))
+            return
         if self.mode == "puzzle":
             s = self.puzzle_goal
             prev = None
@@ -406,6 +444,9 @@ class App:
         self.clear_result()
 
     def reset_initial(self):
+        if self.algo in BELIEF:
+            self.set_belief_init(BELIEF_DEFAULT[self.algo])
+            return
         if self.mode == "puzzle":
             self.puzzle_init = P.PUZZLE_INITIAL
         else:
@@ -522,6 +563,11 @@ class App:
                 raise BeamLimit()
             return base_actions(state)
 
+        if algo in BELIEF:
+            # Tìm kiếm trên belief state: state = frozenset các trạng thái vật lý có thể
+            base_actions, result_fn = P.get_actions_vacuum_belief, P.get_result_vacuum_belief
+            goal = P.is_goal_vacuum_belief
+
         if algo == "AO":
             problem = and_or.Problem(
                 initial_state=init,
@@ -589,7 +635,7 @@ class App:
             # DLS không tìm thấy: vẫn giữ trace để xem vì sao cutoff/failure
             acts, path = [], [init]
         costs = [cost_fn(path[i], a, path[i + 1]) for i, a in enumerate(acts)]
-        hs = [h_fn(s) for s in path]
+        hs = [0 if algo in BELIEF else h_fn(s) for s in path]
 
         # Chạy lại chính hàm tìm kiếm dưới sys.settrace để ghi lại từng dòng code
         # (chạy riêng, sau khi đã đo thời gian, nên không ảnh hưởng số liệu ở trên)
@@ -669,6 +715,17 @@ class App:
     def handle_board_click(self, pos, button):
         if self.searching or self.in_trace():
             return
+        if self.algo in BELIEF:
+            if self.result is not None or self.algo != "DFS-PO":
+                return                      # Sensorless: belief ban đầu cố định = 8 trạng thái
+            for state, rect in self.belief_card_rects():
+                if rect.collidepoint(pos):
+                    b = set(self.belief_init[self.algo])
+                    b.symmetric_difference_update({state})
+                    if b:                   # belief không được rỗng
+                        self.set_belief_init(b)
+                    return
+            return
         if self.mode == "puzzle":
             cell = self.puzzle_cell_at(pos)
             if cell is None:
@@ -717,12 +774,17 @@ class App:
                     break
         self._refresh_buttons()
 
+    def list_w(self):
+        if self.in_trace():
+            return BELIEF_TRACE_LIST_W if self.result["algo"] in BELIEF else TRACE_LIST_W
+        return LIST_W
+
     def main_rect(self):
-        lw = TRACE_LIST_W if self.in_trace() else LIST_W
+        lw = self.list_w()
         return pygame.Rect(SIDEBAR_W + 20, 20, W - SIDEBAR_W - lw - 40, H - 40)
 
     def list_rect(self):
-        lw = TRACE_LIST_W if self.in_trace() else LIST_W
+        lw = self.list_w()
         return pygame.Rect(W - lw, 20, lw - 20, H - 40)
 
     def board_geom(self):
@@ -792,23 +854,23 @@ class App:
             is_dls = self.algo == "DLS"
             label = "Limit (độ sâu tối đa)" if is_dls else "k (độ rộng beam)"
             val = self.dls_limit[self.mode] if is_dls else self.lbs_k[self.mode]
-            self.text(label, (20, 231), self.f_small, C.MUTED)
-            lim_box = pygame.Rect(SIDEBAR_W - 20 - 68, 226, 32, 30)
+            self.text(label, (20, 231 + SIDEBAR_DY), self.f_small, C.MUTED)
+            lim_box = pygame.Rect(SIDEBAR_W - 20 - 68, 226 + SIDEBAR_DY, 32, 30)
             self.text(str(val), lim_box.center, self.f_h, C.ACCENT, center=True)
         else:
-            self.text(ALGO_HINT[self.algo], (20, 231), self.f_small, C.MUTED)
-        self.text("Điều khiển lời giải", (20, 358), self.f_small, C.MUTED)
+            self.text(ALGO_HINT[self.algo], (20, 231 + SIDEBAR_DY), self.f_small, C.MUTED)
+        self.text("Điều khiển lời giải", (20, 358 + SIDEBAR_DY), self.f_small, C.MUTED)
 
         sp = SPEEDS[self.speed_idx]
         unit = "dòng/giây" if self.in_trace() else "bước/giây"
-        self.text(f"Tốc độ: {sp:g} {unit}", (SIDEBAR_W // 2, 439), self.f, center=True)
+        self.text(f"Tốc độ: {sp:g} {unit}", (SIDEBAR_W // 2, 439 + SIDEBAR_DY), self.f, center=True)
 
         mouse = gfx.mouse_pos()
         for b in self.buttons:
             b.draw(self.screen, self.f, mouse, self.f_small)
 
         # Thông tin kết quả: bảng gọn, mỗi thuật toán 1 dòng
-        y = 468
+        y = 468 + SIDEBAR_DY
         gfx.line(self.screen, C.BORDER, (20, y), (SIDEBAR_W - 20, y))
         y += 10
         self.text("Kết quả", (20, y), self.f_h)
@@ -830,7 +892,7 @@ class App:
         self.text("Mở rộng", (c_exp, y), self.f_small, C.MUTED, right=True)
         self.text("ms", (x1 - 8, y), self.f_small, C.MUTED, right=True)
         y += 22
-        row_h = 20
+        row_h = 19
         for algo in ALGOS:
             r = self.history.get((self.mode, algo))
             row = pygame.Rect(x0, y, x1 - x0, row_h - 2)
@@ -880,7 +942,10 @@ class App:
     def draw_main(self):
         m = self.main_rect()
         self.panel(m)
-        title = "8-Puzzle (ma trận 3x3)" if self.mode == "puzzle" else "Vacuum Robot (1x2)"
+        if self.algo in BELIEF:
+            title = "Belief state"
+        else:
+            title = "8-Puzzle (ma trận 3x3)" if self.mode == "puzzle" else "Vacuum Robot (1x2)"
         self.text(title, (m.x + 20, m.y + 16), self.f_title)
 
         mouse = gfx.mouse_pos()
@@ -922,11 +987,18 @@ class App:
                     col = C.ORANGE
             self.text(sub, (m.x + 20, m.y + 54), self.f, col)
         else:
-            hint = ("Trạng thái đầu  —  click ô kề ô trống để trượt" if self.mode == "puzzle"
-                    else "Click trái: đổi Sạch/Bẩn  •  Click phải: đặt robot")
+            if self.algo == "BFS-SL":
+                hint = "Sensorless: robot không biết mình ở trạng thái nào"
+            elif self.algo == "DFS-PO":
+                hint = "Click vào trạng thái để thêm/bớt khỏi belief ban đầu"
+            else:
+                hint = ("Trạng thái đầu  —  click ô kề ô trống để trượt" if self.mode == "puzzle"
+                        else "Click trái: đổi Sạch/Bẩn  •  Click phải: đặt robot")
             self.text(hint, (m.x + 20, m.y + 54), self.f, C.MUTED)
 
-        if self.mode == "puzzle":
+        if self.algo in BELIEF:
+            self.draw_belief()
+        elif self.mode == "puzzle":
             self.draw_puzzle()
         else:
             self.draw_vacuum()
@@ -1061,6 +1133,66 @@ class App:
         if self.algo == "AO":
             self.text("Suck không xác định: có thể dọn luôn phòng kia, hoặc làm bẩn phòng đang sạch",
                       (m.centerx, hy), self.f, C.MUTED, center=True)
+
+    def belief_card_rects(self):
+        """8 trạng thái vật lý của Vacuum xếp lưới 4x2: hàng trên robot ở A, hàng dưới ở B."""
+        m = self.main_rect()
+        cw, ch, gx, gy = 108, 70, 18, 26
+        ox = m.centerx - (4 * cw + 3 * gx) // 2
+        oy = m.y + 120
+        return [(s, pygame.Rect(ox + (i % 4) * (cw + gx), oy + (i // 4) * (ch + gy), cw, ch))
+                for i, s in enumerate(P.ALL_VACUUM_STATES)]
+
+    def draw_vacuum_card(self, state, rect, on):
+        """1 trạng thái vật lý: 2 phòng nhỏ + mã trạng thái. on=False: không thuộc belief (mờ)."""
+        pos, a, b = state
+        rw, rh = rect.w // 2, rect.h - 22
+        goal = P.is_goal_vacuum(state)
+        for i, (name, st) in enumerate((("A", a), ("B", b))):
+            room = pygame.Rect(rect.x + i * rw, rect.y, rw, rh)
+            gfx.rect(self.screen, C.FLOOR if on else C.CELL, room)
+            gfx.rect(self.screen, C.WALL if on else C.BORDER, room, 2)
+            self.text(name, (room.x + 5, room.y + 2), self.f_small, C.MUTED if on else C.DISABLED_FG)
+            if st == "D":
+                for dx, dy in ((12, 32), (24, 24), (36, 34), (44, 20)):
+                    gfx.circle(self.screen, C.DIRT if on else C.BORDER, (room.x + dx, room.y + dy), 4)
+            if pos == name:
+                cx, cy = room.centerx + 8, room.centery + 4
+                gfx.circle(self.screen, C.ROBOT_BODY if on else C.BORDER, (cx, cy), 11)
+                gfx.circle(self.screen, C.ACCENT if on else C.DISABLED_FG, (cx, cy), 5)
+        if on:
+            gfx.rect(self.screen, C.GREEN if goal else C.ACCENT, rect.inflate(8, 8), 2, border_radius=6)
+        code = "".join(state)
+        col = (C.GREEN if goal else C.TEXT) if on else C.DISABLED_FG
+        self.text(code, (rect.centerx, rect.bottom - 10), self.f_mono, col, center=True)
+
+    def draw_belief(self):
+        """Belief state = tập các trạng thái robot cho là có thể. Vẽ cả 8 trạng thái,
+        trạng thái thuộc belief hiện tại được tô sáng."""
+        s0, s1, t = self.current_states()
+        belief = s1 if (s1 is not None and t >= 0.5) else s0
+        rects = self.belief_card_rects()
+        for state, rect in rects:
+            self.draw_vacuum_card(state, rect, state in belief)
+
+        m = self.main_rect()
+        ty = rects[-1][1].bottom + 36
+        n_goal = sum(P.is_goal_vacuum(st) for st in belief)
+        self.text(f"Belief state: {len(belief)} trạng thái", (m.centerx, ty), self.f_h, C.ACCENT, center=True)
+        self.text(compact_state(belief), (m.centerx, ty + 28), self.f_mono, C.TEXT, center=True)
+        self.text(f"({n_goal}/{len(belief)} trạng thái đã là đích)", (m.centerx, ty + 50), self.f_small,
+                  C.MUTED, center=True)
+        notes = ["Mã trạng thái: vị trí robot + phòng A + phòng B (C = sạch, D = bẩn)",
+                 "Đích: MỌI trạng thái trong belief đều là ACC hoặc BCC",
+                 "Hành động (Left, Right, Suck) áp lên từng trạng thái trong belief"]
+        if self.algo == "BFS-SL":
+            notes.append("Sensorless: không có cảm biến -> belief ban đầu gồm cả 8 trạng thái")
+        else:
+            notes.append("Partially observable: belief ban đầu chỉ gồm một phần các trạng thái")
+        y = ty + 84
+        for ln in notes:
+            self.text(ln, (m.centerx, y), self.f_small, C.MUTED, center=True)
+            y += 22
 
     def draw_robot(self, x, y, sucking):
         tt = pygame.time.get_ticks() / 1000
@@ -1233,7 +1365,8 @@ class App:
                           C.MUTED, right=True)
         elif ev.ret:
             msg, col = ("Tìm thấy đích!", C.GREEN) if ev.found else ("Không có lời giải", C.RED)
-            self.text(msg, (m.right - 20, y0 + 30), self.f_h, col, right=True)
+            my = y0 + (104 if r["algo"] in BELIEF else 30)     # belief: tránh đè lên ô child.state
+            self.text(msg, (m.right - 20, my), self.f_h, col, right=True)
 
     def draw_rbfs_vars(self, ev, m, y0):
         """Biến của RBFS_Recursive: node, node.f, f_limit, alternative, best."""
@@ -1612,6 +1745,16 @@ class App:
         self.text(label, (x, y), self.f_mono, C.MUTED)
         if state is None:
             self.text("—", (x, y + 24), self.f_h)
+        elif isinstance(state, frozenset):
+            # belief state: số trạng thái + mã từng trạng thái, 4 mã / dòng
+            self.text(f"{len(state)} trạng thái", (x, y + 20), self.f_small, C.ACCENT)
+            codes = belief_codes(state)
+            for i in range(0, len(codes), 4):
+                yy = y + 42 + (i // 4) * 18
+                xx = x
+                for c in codes[i:i + 4]:
+                    col = C.GREEN if c in ("ACC", "BCC") else C.TEXT
+                    xx = self.text(c, (xx, yy), self.f_mono, col).right + 6
         elif self.mode == "puzzle":
             self.draw_state_grid(state, x, y + 22, 26, 3)
         else:
@@ -1737,7 +1880,7 @@ class App:
         self.panel(lr)
         r = self.result
         ev = r["trace"][self.tstep]
-        is_queue = r["algo"] != "DFS"
+        is_queue = r["algo"] not in STACK_ALGOS
         is_pq = r["algo"] in PQ_KEY
         pq_name = PQ_KEY[r["algo"]][1] if is_pq else None
         x, y = lr.x + 14, lr.y + 14
@@ -1838,7 +1981,10 @@ class App:
             col = C.ACCENT if i == self.step else (C.MUTED if i < self.step else C.TEXT)
             self.text(f"{i:>4}", (row.x + 8, row.y + 3), self.f_small, C.MUTED)
             self.text(label, (row.x + 56, row.y + 3), self.f_small, col)
-            if self.mode == "vacuum":
+            if isinstance(path[i], frozenset):
+                self.text(f"belief: {len(path[i])} trạng thái", (row.right - 8, row.y + 3), self.f_small,
+                          C.MUTED, right=True)
+            elif self.mode == "vacuum":
                 self.text(str(path[i]), (row.right - 8, row.y + 3), self.f_small, C.MUTED, right=True)
             if i == n - 1 and self.result["found"]:
                 self.text("ĐÍCH", (row.right - 8 if self.mode == "puzzle" else row.x + 120, row.y + 3),

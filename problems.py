@@ -147,3 +147,32 @@ def h_vacuum_local(state):
     if dirty > 0 and current_room == 'C':
         return 2 * dirty + 1
     return 2 * dirty
+
+
+# ---- Belief state (BFS-belief-state.ipynb / DFS-belief-state.ipynb) ----
+# Robot không biết chắc mình đang ở trạng thái nào -> tìm kiếm trên belief state
+# (frozenset các trạng thái có thể). Hành động áp lên từng trạng thái trong belief.
+ALL_VACUUM_STATES = tuple(
+    (pos, status_A, status_B)
+    for pos in ('A', 'B')
+    for status_A in ('C', 'D')
+    for status_B in ('C', 'D')
+)
+
+# Sensorless: robot không có cảm biến -> belief ban đầu gồm cả 8 trạng thái
+SENSORLESS_INITIAL = frozenset(ALL_VACUUM_STATES)
+
+# Partially observable: giống bài mẫu trong DFS-belief-state.ipynb
+PO_INITIAL = frozenset([('A', 'D', 'D'), ('B', 'D', 'D'), ('A', 'D', 'C'), ('B', 'C', 'D')])
+
+
+def is_goal_vacuum_belief(belief_state):
+    return all(is_goal_vacuum(state) for state in belief_state)
+
+
+def get_actions_vacuum_belief(belief_state):
+    return get_actions_vacuum(belief_state)
+
+
+def get_result_vacuum_belief(belief_state, action):
+    return frozenset(get_result_vacuum(state, action) for state in belief_state)
