@@ -24,6 +24,51 @@ Event = namedtuple("Event", "line node action child d ng cg flen fhead ftail ele
                    defaults=(None,) * 26)
 
 
+# Dùng cho CSP (Backtracking / Forward Checking / AC-3): var, value, assignment lấy từ lời gọi
+# BACKTRACK gần nhất; domains: miền hiện tại; queue: hàng đợi cung; arc: cung (Xi, Xj) đang xét;
+# x: giá trị đang xét; near: vùng kề đang xét; result: kết quả của lời gọi con
+CspEvent = namedtuple("CspEvent", "line fn var value assignment domains inferences queue arc x "
+                                  "removed near result ret rv found")
+
+
+def csp_label(v):
+    """Nhãn của giá trị trả về / biến result, inferences trong các hàm CSP."""
+    if v is None:
+        return "FAILURE"
+    if isinstance(v, bool):
+        return str(v)
+    return "csp" if hasattr(v, "domains") else "{...}"
+
+
+def csp_snapshot(frame, line, ret=False, arg=None):
+    L = frame.f_locals
+    fn = frame.f_code.co_name
+    csp = L["csp"]
+    domains = {X: tuple(csp.domains[X]) for X in csp.variables}
+    if fn == "FORWARD_CHECKING":               # miền mới còn nằm trong inferences
+        domains.update({X: tuple(d) for X, d in L.get("inferences", {}).items()})
+
+    bt, qf = frame, frame
+    while bt is not None and "assignment" not in bt.f_locals:
+        bt = bt.f_back
+    B = bt.f_locals if bt is not None else {}
+    while qf is not None and "queue" not in qf.f_locals and qf is not bt:
+        qf = qf.f_back
+    assignment = B.get("assignment", {})
+    if ret and fn == "BACKTRACKING_SEARCH" and arg:
+        assignment = arg                       # dòng trace cuối: hiện luôn lời giải
+    queue = qf.f_locals.get("queue") if qf is not None else None
+    arc = (L["Xi"], L["Xj"]) if "Xi" in L and "Xj" in L else None
+
+    return CspEvent(line=line, fn=fn, var=B.get("var"), value=B.get("value"),
+                    assignment=dict(assignment), domains=domains,
+                    inferences=csp_label(L["inferences"]) if fn == "BACKTRACK" and "inferences" in L else None,
+                    queue=tuple(queue) if queue is not None else None, arc=arc, x=L.get("x"),
+                    removed=L.get("removed"), near=L.get("Xk", L.get("X")),
+                    result=csp_label(L["result"]) if "result" in L else None,
+                    ret=ret, rv=csp_label(arg) if ret else None, found=ret and arg is not None)
+
+
 def fmt_f(v):
     if v is None:
         return "—"
@@ -70,10 +115,11 @@ def ret_label(v):
 
 
 def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False,
-               traced=None, stack=False):
+               traced=None, stack=False, csp=False):
     """traced: hàm (hoặc tuple các hàm) cần ghi lại từng dòng (mặc định chính là func).
     Với DLS, func là DLS còn traced là Recursive_DLS; với IDS, traced gồm cả IDS, DLS,
     Recursive_DLS. stack=True: ghi lại chuỗi node gốc -> node hiện tại.
+    csp=True: ghi lại CspEvent thay cho Event.
     priority: tên thuộc tính dùng để sắp frontier (path_cost / h / f), True = path_cost."""
     kwargs = kwargs or {}
     traced = traced or func
@@ -207,7 +253,10 @@ def run_traced(func, args=(), kwargs=None, max_events=MAX_EVENTS, priority=False
             if len(events) >= max_events:
                 stopped[0] = True
                 raise TraceLimit()
-            events.append(snapshot(frame, frame.f_lineno))
+            events.append(csp_snapshot(frame, frame.f_lineno) if csp
+                          else snapshot(frame, frame.f_lineno))
+        elif event == "return" and csp:
+            events.append(csp_snapshot(frame, frame.f_lineno, ret=True, arg=arg))
         elif event == "return":
             # DLS trả về chuỗi "cutoff"/"failure" khi không tìm thấy, dict khi tìm thấy
             if isinstance(arg, tuple) and len(arg) == 2:

@@ -16,12 +16,16 @@ from types import SimpleNamespace
 
 import pygame
 
+import ac3
 import and_or
 import astar
+import backtracking
 import bfs
 import dfs
 import dfs_po
+import csp
 import dls
+import forward_checking
 import hill_climbing
 import gbfs
 import ids
@@ -94,6 +98,60 @@ LOCAL_FAIL = {"HC": "Kẹt ở cực đại cục bộ", "SA": "Nhiệt độ v�
               "LBS": "Beam bị kẹt"}
 
 
+# ---- CSP: tô màu bản đồ (backtracking.ipynb / forward-checking.ipynb / AC-3.ipynb) ----
+CSP_ALGOS = ("BT", "FC", "AC3")
+CSP_MODULES = {"BT": backtracking, "FC": forward_checking, "AC3": ac3}
+FULL_NAME.update({"BT": "Backtracking", "FC": "Forward Checking", "AC3": "AC-3"})
+ALGO_HINT.update({"BT": "Quay lui, không suy diễn",
+                  "FC": "Quay lui + xóa giá trị ở vùng kề",
+                  "AC3": "AC-3 thu hẹp miền, rồi quay lui + FC"})
+# Các hàm được trace, chia nhóm: mỗi lúc chỉ hiện mã nguồn của nhóm chứa hàm đang chạy
+CSP_TRACED = {
+    "BT": ((backtracking.BACKTRACKING_SEARCH, backtracking.BACKTRACK),),
+    "FC": ((forward_checking.BACKTRACKING_SEARCH, forward_checking.BACKTRACK),
+           (forward_checking.FORWARD_CHECKING,)),
+    "AC3": ((ac3.BACKTRACKING_SEARCH, forward_checking.BACKTRACK),
+            (forward_checking.FORWARD_CHECKING,), (ac3.AC_3, ac3.RM_INCONSISTENT_VALUES)),
+}
+MAP_SIZE = (482, 443)
+MAP_POLYGONS = {
+    "WA": ((47, 338), (55, 318), (20, 253), (0, 203), (2, 163), (20, 131), (50, 115), (78, 93),
+           (100, 63), (118, 51), (146, 63), (148, 71), (162, 71), (170, 198), (174, 286),
+           (150, 298), (120, 318), (90, 328), (65, 341)),
+    "NT": ((162, 71), (172, 68), (178, 43), (200, 25), (220, 19), (245, 27), (290, 26), (275, 43),
+           (257, 63), (275, 78), (296, 93), (295, 196), (170, 198)),
+    "SA": ((170, 198), (295, 196), (335, 196), (335, 230), (333, 300), (332, 358), (320, 328),
+           (305, 298), (293, 325), (285, 308), (265, 283), (235, 272), (200, 274), (174, 286)),
+    "Q": ((296, 93), (325, 105), (340, 93), (350, 53), (363, 0), (378, 48), (390, 53), (402, 93),
+          (430, 128), (455, 158), (478, 198), (482, 235), (460, 238), (450, 234), (335, 230),
+          (335, 196), (295, 196)),
+    "NSW": ((335, 230), (450, 234), (460, 238), (482, 235), (480, 263), (465, 318), (442, 366),
+            (428, 343), (420, 333), (385, 328), (360, 311), (348, 305), (333, 300)),
+    "V": ((333, 300), (348, 305), (360, 311), (385, 328), (420, 333), (428, 343), (442, 366),
+          (410, 373), (395, 368), (380, 376), (355, 371), (332, 358)),
+    "T": ((362, 406), (380, 410), (403, 405), (400, 433), (385, 443), (370, 431)),
+}
+# (tâm của tên vùng, tâm của các chấm màu trong miền)
+MAP_LABELS = {"WA": ((92, 196), (92, 222)), "NT": ((228, 110), (228, 136)),
+              "SA": ((250, 225), (250, 251)), "Q": ((385, 160), (385, 186)),
+              "NSW": ((405, 268), (405, 294)), "V": ((349, 340), (384, 350)),
+              "T": ((344, 420), (436, 420))}
+
+
+def in_polygon(p, poly):
+    """Điểm p có nằm trong đa giác không (ray casting)."""
+    x, y = p
+    inside = False
+    for (x1, y1), (x2, y2) in zip(poly, poly[1:] + poly[:1]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            inside = not inside
+    return inside
+
+
+def fmt_assignment(a):
+    return "{" + ", ".join(f"{X}={v}" for X, v in a.items()) + "}"
+
+
 class BeamLimit(tracer.TraceLimit):
     """Local Beam Search vượt LBS_MAX_EXPAND lần mở rộng. Là TraceLimit nên run_traced
     dừng êm và vẫn trả về trace đã ghi."""
@@ -125,6 +183,7 @@ C = SimpleNamespace(
     DIRT=(176, 126, 78), BADGE=(18, 18, 18),
     ROBOT_BODY=(220, 220, 220), ROBOT_RING=(60, 60, 60), ROBOT_SHADOW=(0, 0, 0),
     WAVE=(34, 197, 94), PUPIL=(10, 10, 10),
+    MAP={"R": (205, 52, 52), "G": (28, 150, 70), "B": (48, 104, 222)}, MAP_LINE=(214, 178, 74),
 )
 
 
@@ -239,7 +298,7 @@ class App:
     def __init__(self):
         gfx.enable_dpi_awareness()
         pygame.init()
-        pygame.display.set_caption("BFS / DFS / UCS / DLS / IDS / GBFS / A* / RBFS / HC / SA / LBS / AND-OR / Belief-state Visualizer - 8-Puzzle & Vacuum Robot")
+        pygame.display.set_caption("BFS / DFS / UCS / DLS / IDS / GBFS / A* / RBFS / HC / SA / LBS / AND-OR / Belief-state / Backtracking / Forward Checking / AC-3 Visualizer - 8-Puzzle, Vacuum Robot & Map Coloring")
         gfx.set_scale(gfx.choose_scale(W, H))
         self.screen = gfx.Canvas(pygame.display.set_mode((gfx.sc(W), gfx.sc(H))))
         self.clock = pygame.time.Clock()
@@ -262,6 +321,10 @@ class App:
         self.belief_init = dict(BELIEF_DEFAULT)    # belief state ban đầu của BFS-SL / DFS-PO
         self.dls_limit = dict(DLS_DEFAULT_LIMIT)   # limit của DLS, riêng cho từng bài toán
         self.lbs_k = dict(LBS_DEFAULT_K)           # k của Local Beam Search, riêng cho từng bài toán
+
+        self.map_vars = list(P.MAP_VARIABLES)      # thứ tự chọn biến khi tô màu bản đồ
+        self.map_fixed = {}                        # vùng bị buộc tô 1 màu cho trước
+        self.other_algo = {"map": "BT", "search": "BFS"}   # thuật toán chọn gần nhất mỗi nhóm
 
         self.result = None            
         self.history = {}             
@@ -286,8 +349,10 @@ class App:
     def _build_buttons(self):
         x, w = 20, SIDEBAR_W - 40
         half = (w - 10) // 2
-        self.btn_puzzle = Button((x, 80, half, 36), "8-Puzzle", lambda: self.set_mode("puzzle"))
-        self.btn_vacuum = Button((x + half + 10, 80, half, 36), "Vacuum", lambda: self.set_mode("vacuum"))
+        third = (w - 12) // 3
+        self.btn_puzzle = Button((x, 80, third, 36), "8-Puzzle", lambda: self.set_mode("puzzle"))
+        self.btn_vacuum = Button((x + third + 6, 80, third, 36), "Vacuum", lambda: self.set_mode("vacuum"))
+        self.btn_map = Button((x + 2 * (third + 6), 80, third, 36), "Tô màu", lambda: self.set_mode("map"))
         # 3 hàng nút thuật toán: BFS DFS UCS DLS IDS GBFS / A* RBFS HC SA LBS / AO BFS-SL DFS-PO
         self.algo_btns = {}
         for ri, row in enumerate(ALGO_ROWS):
@@ -298,6 +363,10 @@ class App:
                 bw_a = bw_r if i < n - 1 else x + w - bx
                 self.algo_btns[a] = Button((bx, 146 + ri * 38, bw_a, 32), a,
                                            lambda a=a: self.set_algo(a), small=True)
+        # Bài toán tô màu dùng 3 nút riêng, thay chỗ các nút trên
+        for i, a in enumerate(CSP_ALGOS):
+            self.algo_btns[a] = Button((x, 146 + i * 38, w, 32), FULL_NAME[a],
+                                       lambda a=a: self.set_algo(a), small=True)
         # Chọn limit cho DLS / k cho Local Beam Search (chỉ hiện khi đang chọn 1 trong 2)
         dy = SIDEBAR_DY
         self.btn_lim_minus = Button((x + w - 104, 226 + dy, 32, 30), "-", lambda: self.change_limit(-1))
@@ -316,7 +385,7 @@ class App:
         self.btn_slower = Button((x, y + 44, 40, 30), "-", lambda: self.change_speed(-1))
         self.btn_faster = Button((x + w - 40, y + 44, 40, 30), "+", lambda: self.change_speed(1))
 
-        self.buttons = [self.btn_puzzle, self.btn_vacuum, *self.algo_btns.values(),
+        self.buttons = [self.btn_puzzle, self.btn_vacuum, self.btn_map, *self.algo_btns.values(),
                         self.btn_lim_minus, self.btn_lim_plus,
                         self.btn_solve, self.btn_shuffle, self.btn_reset,
                         self.btn_first, self.btn_prev, self.btn_play, self.btn_next,
@@ -340,12 +409,14 @@ class App:
 
         self.btn_puzzle.active = self.mode == "puzzle"
         self.btn_vacuum.active = self.mode == "vacuum"
+        self.btn_map.active = self.mode == "map"
         for a, b in self.algo_btns.items():
             b.active = self.algo == a
+            b.visible = (a in CSP_ALGOS) == (self.mode == "map")
         if self.algo == "LBS":
             lim, lo, hi = self.lbs_k[self.mode], 1, LBS_MAX_K
         else:
-            lim, lo, hi = self.dls_limit[self.mode], 0, DLS_MAX_LIMIT
+            lim, lo, hi = self.dls_limit.get(self.mode, 0), 0, DLS_MAX_LIMIT
         self.btn_lim_minus.visible = self.btn_lim_plus.visible = self.algo in ("DLS", "LBS")
         self.btn_lim_minus.enabled = not self.searching and lim > lo
         self.btn_lim_plus.enabled = not self.searching and lim < hi
@@ -354,18 +425,25 @@ class App:
         has = self.result is not None and not self.searching
         for b in (self.btn_first, self.btn_prev, self.btn_play, self.btn_next, self.btn_last):
             b.enabled = has
-        for b in (self.btn_puzzle, self.btn_vacuum, *self.algo_btns.values(),
+        for b in (self.btn_puzzle, self.btn_vacuum, self.btn_map, *self.algo_btns.values(),
                   self.btn_shuffle, self.btn_reset):
             b.enabled = not self.searching
         self.btn_puzzle.enabled = self.btn_puzzle.enabled and self.algo not in VACUUM_ONLY
         if self.algo == "BFS-SL":
             # Sensorless: belief ban đầu luôn là cả 8 trạng thái
             self.btn_shuffle.enabled = self.btn_reset.enabled = False
-        self.btn_shuffle.label = "Xáo trộn" if self.mode == "puzzle" else "Ngẫu nhiên"
+        self.btn_shuffle.label = {"puzzle": "Xáo trộn", "map": "Đảo thứ tự"}.get(self.mode, "Ngẫu nhiên")
 
 
     def set_mode(self, m):
         if m != self.mode:
+            # Tô màu bản đồ chỉ dùng CSP_ALGOS, 2 bài toán kia chỉ dùng ALGOS
+            if m == "map":
+                self.other_algo["search"], self.algo = self.algo, self.other_algo["map"]
+            elif self.mode == "map":
+                self.other_algo["map"], self.algo = self.algo, self.other_algo["search"]
+                if m == "puzzle" and self.algo in VACUUM_ONLY:
+                    self.algo = "BFS"
             self.mode = m
             self.clear_result()
 
@@ -425,6 +503,10 @@ class App:
         self.clear_result(keep_history=True)
 
     def shuffle(self):
+        if self.mode == "map":
+            random.shuffle(self.map_vars)
+            self.clear_result()
+            return
         if self.algo in BELIEF:
             k = random.randint(2, len(P.ALL_VACUUM_STATES) - 1)
             self.set_belief_init(random.sample(P.ALL_VACUUM_STATES, k))
@@ -444,6 +526,10 @@ class App:
         self.clear_result()
 
     def reset_initial(self):
+        if self.mode == "map":
+            self.map_vars, self.map_fixed = list(P.MAP_VARIABLES), {}
+            self.clear_result()
+            return
         if self.algo in BELIEF:
             self.set_belief_init(BELIEF_DEFAULT[self.algo])
             return
@@ -519,6 +605,11 @@ class App:
         self.searching = True
         self.cancel_flag = False
         self.search_start = time.perf_counter()
+        if self.mode == "map":
+            self.search_thread = threading.Thread(target=self._worker_csp, daemon=True,
+                                                  args=(self.algo, list(self.map_vars), self.map_domains()))
+            self.search_thread.start()
+            return
         goal = self.puzzle_goal if self.mode == "puzzle" else P.is_goal_vacuum
         args = (self.mode, self.algo, self.initial_state(), goal, self.dls_limit[self.mode],
                 self.lbs_k[self.mode])
@@ -676,6 +767,35 @@ class App:
                         "trace": events, "trace_src": tracer.source_lines(traced),
                         "trace_truncated": truncated}
 
+    def map_domains(self):
+        return {X: [self.map_fixed[X]] if X in self.map_fixed else list(P.MAP_COLORS)
+                for X in P.MAP_VARIABLES}
+
+    def _worker_csp(self, algo, variables, domains):
+        search = CSP_MODULES[algo].BACKTRACKING_SEARCH
+        problem = csp.CSP(variables, domains, P.MAP_CONSTRAINTS)
+        t0 = time.perf_counter()
+        found = search(problem) != csp.FAILURE
+        elapsed = time.perf_counter() - t0
+
+        # path: (phép gán, miền, biến vừa xét) sau từng bước, lấy từ csp.steps
+        actions = [action for action, _, _ in problem.steps]
+        path = [({}, domains, None)]
+        for action, assigned, doms in problem.steps:
+            words = action.split()
+            path.append((assigned, doms, words[-3] if words[-2] == "=" else None))
+        n_assign = sum(action.split()[0] in variables for action in actions)
+        n_undo = sum(action.startswith("Bỏ") for action in actions)
+
+        groups = CSP_TRACED[algo]
+        events, truncated = tracer.run_traced(
+            search, (csp.CSP(variables, domains, P.MAP_CONSTRAINTS),), csp=True,
+            traced=[f for group in groups for f in group])
+        src = {f.__name__: tracer.source_lines(group) for group in groups for f in group}
+        self.pending = {"mode": "map", "algo": algo, "found": found, "path": path,
+                        "actions": actions, "assigns": n_assign, "undos": n_undo, "time": elapsed,
+                        "trace": events, "trace_src": src, "trace_truncated": truncated}
+
     def _poll_search(self):
         if self.searching and self.pending is not None:
             r, self.pending = self.pending, None
@@ -714,6 +834,9 @@ class App:
 
     def handle_board_click(self, pos, button):
         if self.searching or self.in_trace():
+            return
+        if self.mode == "map":
+            self.click_map(pos, button)
             return
         if self.algo in BELIEF:
             if self.result is not None or self.algo != "DFS-PO":
@@ -843,6 +966,213 @@ class App:
         self.draw_list()
         pygame.display.flip()
 
+    # =========================== TÔ MÀU BẢN ĐỒ (CSP) ===========================
+    def map_origin(self):
+        m = self.main_rect()
+        return m.centerx - MAP_SIZE[0] // 2, m.y + 90
+
+    def click_map(self, pos, button):
+        """Click trái: đổi màu bắt buộc của vùng (tự do -> R -> G -> B -> tự do). Click phải: bỏ."""
+        ox, oy = self.map_origin()
+        p = pos[0] - ox, pos[1] - oy
+        X = next((X for X, poly in MAP_POLYGONS.items() if in_polygon(p, poly)), None)
+        if X is None:
+            return
+        if self.result is not None:
+            self.clear_result(keep_history=True)
+            return
+        order = [None, *P.MAP_COLORS, None]
+        color = None if button == 3 else order[order.index(self.map_fixed.get(X)) + 1]
+        self.map_fixed.pop(X, None)
+        if color:
+            self.map_fixed[X] = color
+        self.clear_result()
+
+    def draw_color_dots(self, colors, center, r, gap):
+        """Miền giá trị = các chấm màu. Miền rỗng: chữ Ø."""
+        if not colors:
+            self.text("Ø", center, self.f_h, C.RED, center=True)
+            return
+        x = center[0] - (len(colors) - 1) * gap / 2
+        for c in colors:
+            gfx.circle(self.screen, C.MAP[c], (x, center[1]), r)
+            gfx.circle(self.screen, C.TEXT, (x, center[1]), r, 1)
+            x += gap
+
+    def draw_map(self, ox, oy, k, assigned, domains, marks=()):
+        """Bản đồ phóng k lần. Vùng đã gán được tô màu, vùng chưa gán hiện miền còn lại.
+        marks: [(vùng, màu viền)]."""
+        def pts(X):
+            return [(ox + x * k, oy + y * k) for x, y in MAP_POLYGONS[X]]
+        for X in MAP_POLYGONS:
+            gfx.polygon(self.screen, C.MAP[assigned[X]] if X in assigned else C.BOARD, pts(X))
+        for X in MAP_POLYGONS:
+            gfx.polygon(self.screen, C.MAP_LINE, pts(X), 2)
+        for X, col in marks:
+            gfx.polygon(self.screen, col, pts(X), 4)
+        big = k > 0.8
+        for X, ((lx, ly), (dx, dy)) in MAP_LABELS.items():
+            on_land = X != "T"
+            self.text(X, (ox + lx * k, oy + ly * k), self.f_h if big else self.f_small,
+                      C.TILE_TEXT if on_land else C.TEXT, center=True)
+            if X not in assigned:
+                self.draw_color_dots(domains[X], (ox + dx * k, oy + dy * k), 7 if big else 4, 20 if big else 11)
+
+    def map_subtitle(self):
+        """Dòng mô tả bước hiện tại và màu chữ."""
+        r = self.result
+        if r is None:
+            return "Click vùng: buộc tô R / G / B  •  Click phải: bỏ", C.MUTED
+        n = len(r["path"]) - 1
+        name = FULL_NAME[r["algo"]]
+        if self.step == 0:
+            return f"{name}  •  Bước 0/{n}  •  Bắt đầu", C.ACCENT
+        act = r["actions"][self.step - 1]
+        sub, col = f"{name}  •  Bước {self.step}/{n}  •  {act}", C.ACCENT
+        if act.startswith("Bỏ"):
+            col = C.ORANGE
+            # Vừa gán xong đã bỏ -> suy diễn làm rỗng miền của 1 vùng
+            wiped = r["algo"] != "BT" and r["actions"][self.step - 2] == act[3:]
+            sub += "  •  " + ("có miền rỗng" if wiped else "quay lui")
+        if self.step == n:
+            sub += "  •  " + ("HOÀN THÀNH" if r["found"] else "VÔ NGHIỆM")
+            col = C.ACCENT if r["found"] else C.RED
+        return sub, col
+
+    def draw_map_main(self, m):
+        sub, col = self.map_subtitle()
+        self.text(sub, (m.x + 20, m.y + 54), self.f, col)
+        if self.result:
+            assigned, domains, var = self.result["path"][self.step]
+        else:
+            assigned, domains, var = {}, self.map_domains(), None
+        ox, oy = self.map_origin()
+        marks = [(var, C.ORANGE if col == C.ORANGE else C.TEXT)] if var else []
+        self.draw_map(ox, oy, 1, assigned, domains, marks)
+
+        x, y = m.x + 20, oy + MAP_SIZE[1] + 22
+        for label, val in (("X =", "{" + ", ".join(self.map_vars) + "}"),
+                           ("D =", "{" + ", ".join(P.MAP_COLORS) + "}"),
+                           ("AS =", fmt_assignment(assigned))):
+            self.text(label, (x, y), self.f_mono, C.MUTED)
+            self.text(val, (x + 36, y), self.f_mono, C.ACCENT if label == "AS =" else C.TEXT)
+            y += 22
+
+        # 9 ràng buộc: xanh = cả 2 vùng đã gán và khác màu
+        self.text("C =", (x, y + 4), self.f_mono, C.MUTED)
+        for i, (a, b) in enumerate(P.MAP_CONSTRAINTS):
+            chip = pygame.Rect(x + 36 + (i % 5) * 92, y + (i // 5) * 30, 86, 24)
+            ok = a in assigned and b in assigned
+            gfx.rect(self.screen, C.ACCENT_LIGHT if ok else C.BOX, chip, border_radius=6)
+            gfx.rect(self.screen, C.ACCENT if ok else C.BORDER, chip, 1, border_radius=6)
+            self.text(f"{a} ≠ {b}", chip.center, self.f_small, C.ACCENT if ok else C.MUTED, center=True)
+        y += 70
+        notes = {"BT": "Chỉ kiểm tra màu với các vùng kề đã gán, miền của các vùng không đổi",
+                 "FC": "Gán xong 1 vùng: xóa màu đó khỏi miền của các vùng kề chưa gán",
+                 "AC3": "AC-3 thu hẹp miền 1 lần trước khi gán, sau đó làm như Forward Checking"}
+        self.text("Chấm màu trong vùng = miền giá trị còn lại  •  Biến được chọn theo thứ tự của X",
+                  (x, y), self.f_small, C.MUTED)
+        self.text(notes[self.algo], (x, y + 22), self.f_small, C.MUTED)
+
+    def draw_map_trace(self, m):
+        r = self.result
+        ev = r["trace"][self.tstep]
+        src = r["trace_src"][ev.fn]
+        sub = f"Trace {FULL_NAME[r['algo']]}  •  {ev.fn}()  •  Dòng {ev.line}  •  {self.tstep + 1}/{len(r['trace'])}"
+        self.text(sub, (m.x + 20, m.y + 54), self.f_small, C.ACCENT)
+        box = self.draw_code_box(src, ev.line, m, 262)
+
+        y0 = box.bottom + 14
+        marks = [(ev.var, C.TEXT)] if ev.var else []
+        if ev.arc:
+            marks = [(ev.arc[1], C.TEXT), (ev.arc[0], C.ORANGE)]
+        elif ev.near and ev.fn == "FORWARD_CHECKING":
+            marks.append((ev.near, C.ORANGE))
+        self.draw_map(m.x + 20, y0, 0.52, ev.assignment, ev.domains, marks)
+
+        # Biến inferences / result còn giữ giá trị của vòng lặp trước -> chỉ hiện sau dòng gán
+        def after(name):
+            return ev.var in ev.assignment and any(
+                ln is not None and ln < ev.line and t.strip().startswith(name + " =") for ln, t in src)
+        in_ac3 = ev.fn in ("AC_3", "RM_INCONSISTENT_VALUES")     # chạy trước khi gán: chưa có var
+        vals = [] if in_ac3 else [("var", ev.var), ("value", ev.value)]
+        if ev.fn == "BACKTRACK":
+            if r["algo"] != "BT":
+                vals.append(("inferences", ev.inferences if after("inferences") else None))
+            vals.append(("result", ev.result if after("result") else None))
+        elif ev.fn == "FORWARD_CHECKING":
+            vals.append(("X (vùng kề)", ev.near))
+        elif ev.arc:
+            vals.append(("cung (Xi, Xj)", f"({ev.arc[0]}, {ev.arc[1]})"))
+            if ev.fn == "AC_3":
+                vals.append(("Xk", ev.near))
+            else:
+                vals += [("x", ev.x), ("removed", ev.removed)]
+        x = m.x + 300
+        for i, (label, v) in enumerate(vals):
+            xx, yy = x + (i % 2) * 116, y0 + (i // 2) * 46
+            self.text(label, (xx, yy), self.f_mono, C.MUTED)
+            self.text("—" if v is None else str(v), (xx, yy + 16), self.f_h,
+                      C.RED if v == "FAILURE" else C.TEXT)
+        y = y0 + 3 * 46 + 4
+        if ev.ret:
+            self.text(f"return {ev.rv}", (x, y), self.f_h,
+                      {"FAILURE": C.RED, "False": C.TEXT}.get(ev.rv, C.GREEN))
+        y += 26
+        if ev.arc:
+            self.text("Viền cam: Xi  •  viền trắng: Xj", (x, y), self.f_small, C.MUTED)
+        elif ev.fn == "FORWARD_CHECKING":
+            self.text("Viền trắng: var  •  viền cam: X", (x, y), self.f_small, C.MUTED)
+
+    def draw_map_trace_panel(self):
+        """Bảng miền giá trị của 7 vùng; bên dưới là hàng đợi cung (AC-3) hoặc call stack."""
+        lr = self.list_rect()
+        self.panel(lr)
+        r = self.result
+        ev = r["trace"][self.tstep]
+        x, right, y = lr.x + 14, lr.right - 14, lr.y + 14
+        self.text("assignment, domains", (x, y), self.f_h)
+        y += 28
+        for label, xx in (("vùng", x), ("miền", x + 62), ("gán", right)):
+            self.text(label, (xx, y), self.f_small, C.MUTED, right=xx == right)
+        y += 24
+        for X in self.map_vars:
+            if X == ev.var:
+                gfx.rect(self.screen, C.ACCENT_LIGHT, (x - 6, y - 2, lr.w - 16, 24), border_radius=4)
+            self.text(X, (x, y + 2), self.f_mono, C.ACCENT if X == ev.var else C.TEXT)
+            colors = ev.domains[X]
+            self.draw_color_dots(colors, (x + 70 + max(0, len(colors) - 1) * 9, y + 10), 6, 18)
+            self.text(ev.assignment.get(X, "—"), (right, y + 2), self.f_mono, C.TEXT, right=True)
+            y += 26
+
+        y += 8
+        gfx.line(self.screen, C.BORDER, (x, y), (right, y))
+        y += 12
+        if ev.fn in ("AC_3", "RM_INCONSISTENT_VALUES"):
+            queue = ev.queue or ()
+            title, hint, count = "queue", "↑ đầu hàng đợi (dequeue)", f"{len(queue)} cung"
+            rows = [f"({a}, {b})" for a, b in queue]
+        else:
+            # Mỗi vùng đã gán ứng với 1 lời gọi BACKTRACK đang chờ
+            rows = [f"{X} = {v}" for X, v in reversed(ev.assignment.items())]
+            title, hint, count = "assignment (stack)", "↑ vùng vừa gán, quay lui sẽ bỏ trước", f"{len(rows)}/7 vùng"
+        self.text(title, (x, y), self.f_h)
+        self.text(count, (right, y + 2), self.f_small, C.ACCENT, right=True)
+        y += 24
+        self.text(hint, (x, y), self.f_small, C.MUTED)
+        y += 24
+        if not rows:
+            self.text("(rỗng)", (x, y), self.f_mono, C.MUTED)
+        fit = (lr.bottom - 54 - y) // 21
+        for i, row in enumerate(rows[:fit]):
+            self.text(row, (x, y), self.f_mono, C.ACCENT if i == 0 else C.TEXT)
+            y += 21
+        if len(rows) > fit:
+            self.text(f"… {len(rows) - fit} cung nữa …", (x, y), self.f_small, C.MUTED)
+        if r.get("trace_truncated"):
+            self.text(f"Chỉ ghi lại {tracer.MAX_EVENTS} dòng đầu tiên.", (x, lr.bottom - 28), self.f_small,
+                      C.ORANGE)
+
     def draw_sidebar(self):
         sb = pygame.Rect(0, 0, SIDEBAR_W, H)
         gfx.rect(self.screen, C.PANEL, sb)
@@ -885,6 +1215,9 @@ class App:
         y += 30
 
         x0, x1 = 20, SIDEBAR_W - 20
+        if self.mode == "map":
+            self.draw_map_results(x0, x1, y)
+            return
         c_step, c_cost, c_exp = x0 + 114, x0 + 146, x0 + 212      # cạnh phải của từng cột
         self.text("Thuật toán", (x0 + 8, y), self.f_small, C.MUTED)
         self.text("Bước", (c_step, y), self.f_small, C.MUTED, right=True)
@@ -929,6 +1262,28 @@ class App:
             y += row_h
 
 
+    def draw_map_results(self, x0, x1, y):
+        c_assign, c_undo = x0 + 152, x0 + 212
+        self.text("Thuật toán", (x0 + 8, y), self.f_small, C.MUTED)
+        self.text("Gán", (c_assign, y), self.f_small, C.MUTED, right=True)
+        self.text("Quay lui", (c_undo, y), self.f_small, C.MUTED, right=True)
+        self.text("ms", (x1 - 8, y), self.f_small, C.MUTED, right=True)
+        y += 24
+        for algo in CSP_ALGOS:
+            r = self.history.get(("map", algo))
+            row = pygame.Rect(x0, y, x1 - x0, 26)
+            sel = algo == self.algo
+            gfx.rect(self.screen, C.ACCENT_LIGHT if sel else C.BOX, row, border_radius=6)
+            if sel:
+                gfx.rect(self.screen, C.ACCENT, row, 1, border_radius=6)
+            self.text(FULL_NAME[algo], (x0 + 8, y + 4), self.f_small, C.ACCENT if sel else C.TEXT)
+            if r is None:
+                self.text("Chưa chạy", (x1 - 8, y + 4), self.f_small, C.DISABLED_FG, right=True)
+            else:
+                for val, xx in ((r["assigns"], c_assign), (r["undos"], c_undo), (f"{r['time'] * 1000:.2f}", x1 - 8)):
+                    self.text(str(val), (xx, y + 4), self.f_small, C.TEXT, right=True)
+            y += 30
+
     def current_states(self):
         if self.result:
             path = self.result["path"]
@@ -944,6 +1299,8 @@ class App:
         self.panel(m)
         if self.algo in BELIEF:
             title = "Belief state"
+        elif self.mode == "map":
+            title = "Tô màu bản đồ Úc"
         else:
             title = "8-Puzzle (ma trận 3x3)" if self.mode == "puzzle" else "Vacuum Robot (1x2)"
         self.text(title, (m.x + 20, m.y + 16), self.f_title)
@@ -951,6 +1308,13 @@ class App:
         mouse = gfx.mouse_pos()
         for b in self.tabs:
             b.draw(self.screen, self.f_small, mouse)
+
+        if self.mode == "map":
+            if self.in_trace():
+                self.draw_map_trace(m)
+            else:
+                self.draw_map_main(m)
+            return
 
         if self.in_trace():
             self.draw_trace_main(m)
@@ -1232,7 +1596,10 @@ class App:
                              "expand", "INFINITY", "min", "max", "VALUE", "HILL_CLIMBING",
                              "SIMULATED_ANNEALING", "schedule", "random", "choice", "math", "exp",
                              "AND_OR_SEARCH", "OR_SEARCH", "AND_SEARCH",
-                             "LOCAL_BEAM_SEARCH", "random_node", "sorted", "extend"):
+                             "LOCAL_BEAM_SEARCH", "random_node", "sorted", "extend",
+                             "BACKTRACKING_SEARCH", "BACKTRACK", "SELECT_UNASSIGNED_VARIABLE",
+                             "ORDER_DOMAIN_VALUES", "is_complete", "is_consistent", "FORWARD_CHECKING",
+                             "AC_3", "RM_INCONSISTENT_VALUES", "is_satisfied", "CSP"):
                     col = (125, 200, 255)
                 else:
                     col = C.TEXT
@@ -1242,6 +1609,35 @@ class App:
             surf = gfx.HiSurf(surf)
             self.code_cache[key] = surf
         return surf
+
+    def draw_code_box(self, src, line, m, reserve=150):
+        """Khung mã nguồn, tô sáng dòng sắp thực thi. Trả về khung để vẽ tiếp bên dưới."""
+        box = pygame.Rect(m.x + 16, m.y + 84, m.w - 32, 0)
+        gutter = 34
+        widest = max((t for _, t in src), key=len)
+        max_h = m.bottom - box.y - reserve          # chừa chỗ cho khung giá trị biến bên dưới
+        size = 14
+        while size > 9 and (mono(size).size(widest)[0] > box.w - gutter - 20
+                            or len(src) * (mono(size).get_linesize() + 1) + 14 > max_h):
+            size -= 1
+        f = mono(size)
+        lh = f.get_linesize() + 1
+        box.h = len(src) * lh + 14
+        gfx.rect(self.screen, C.CELL, box, border_radius=10)
+        gfx.rect(self.screen, C.BORDER, box, 1, border_radius=10)
+        for i, (ln, text) in enumerate(src):
+            y = box.y + 7 + i * lh
+            if ln is None:                      # dòng trống ngăn cách các hàm
+                continue
+            cur = ln == line
+            if cur:
+                row = pygame.Rect(box.x + 4, y - 1, box.w - 8, lh)
+                gfx.rect(self.screen, C.ACCENT_LIGHT, row, border_radius=4)
+                gfx.rect(self.screen, C.ACCENT, (row.x, row.y, 3, row.h))
+            num = f.render(str(ln), True, C.ACCENT if cur else C.DISABLED_FG)
+            self.screen.blit(num, num.get_rect(topright=(box.x + gutter, y)))
+            self.screen.blit(self.code_line_surface(f, size, text), (box.x + gutter + 12, y))
+        return box
 
     def draw_trace_main(self, m):
         r = self.result
@@ -1269,32 +1665,7 @@ class App:
                                      else ("lời giải" if ev.found else "None"))
         self.text(sub, (m.x + 20, m.y + 54), self.f, C.ACCENT)
 
-        # --- Khung mã nguồn, tô sáng dòng sắp thực thi ---
-        box = pygame.Rect(m.x + 16, m.y + 84, m.w - 32, 0)
-        gutter = 34
-        widest = max((t for _, t in src), key=len)
-        max_h = m.bottom - box.y - 150          # chừa chỗ cho khung giá trị biến bên dưới
-        size = 14
-        while size > 9 and (mono(size).size(widest)[0] > box.w - gutter - 20
-                            or len(src) * (mono(size).get_linesize() + 1) + 14 > max_h):
-            size -= 1
-        f = mono(size)
-        lh = f.get_linesize() + 1
-        box.h = len(src) * lh + 14
-        gfx.rect(self.screen, C.CELL, box, border_radius=10)
-        gfx.rect(self.screen, C.BORDER, box, 1, border_radius=10)
-        for i, (ln, text) in enumerate(src):
-            y = box.y + 7 + i * lh
-            if ln is None:                      # dòng trống ngăn cách các hàm
-                continue
-            cur = ln == ev.line
-            if cur:
-                row = pygame.Rect(box.x + 4, y - 1, box.w - 8, lh)
-                gfx.rect(self.screen, C.ACCENT_LIGHT, row, border_radius=4)
-                gfx.rect(self.screen, C.ACCENT, (row.x, row.y, 3, row.h))
-            num = f.render(str(ln), True, C.ACCENT if cur else C.DISABLED_FG)
-            self.screen.blit(num, num.get_rect(topright=(box.x + gutter, y)))
-            self.screen.blit(self.code_line_surface(f, size, text), (box.x + gutter + 12, y))
+        box = self.draw_code_box(src, ev.line, m)
 
         # --- Giá trị các biến tại thời điểm này ---
         # action/child chỉ có nghĩa bên trong vòng "for action in ...". Ngoài đó biến
@@ -1861,6 +2232,9 @@ class App:
             self.text(f"Chỉ ghi lại {tracer.MAX_EVENTS} dòng đầu tiên.", (x, y), self.f_small, C.ORANGE)
 
     def draw_trace_list(self):
+        if self.mode == "map":
+            self.draw_map_trace_panel()
+            return
         if self.result["algo"] in RECURSIVE:
             self.draw_dls_stack()
             return
@@ -1953,7 +2327,7 @@ class App:
             return
         lr = self.list_rect()
         self.panel(lr)
-        self.text("Chuỗi hành động", (lr.x + 16, lr.y + 14), self.f_h)
+        self.text("Các bước gán" if self.mode == "map" else "Chuỗi hành động", (lr.x + 16, lr.y + 14), self.f_h)
         inner = pygame.Rect(lr.x + 8, lr.y + 48, lr.w - 16, lr.h - 56)
         if not self.result:
             self.text("Bấm \"Giải\" để chạy thuật toán", (lr.centerx, lr.centery), self.f_small, C.MUTED,
@@ -1987,8 +2361,8 @@ class App:
             elif self.mode == "vacuum":
                 self.text(str(path[i]), (row.right - 8, row.y + 3), self.f_small, C.MUTED, right=True)
             if i == n - 1 and self.result["found"]:
-                self.text("ĐÍCH", (row.right - 8 if self.mode == "puzzle" else row.x + 120, row.y + 3),
-                          self.f_small, C.GREEN, right=self.mode == "puzzle")
+                self.text("ĐÍCH", (row.x + 120 if self.mode == "vacuum" else row.right - 8, row.y + 3),
+                          self.f_small, C.GREEN, right=self.mode != "vacuum")
         self.screen.set_clip(None)
 
         if n > visible:

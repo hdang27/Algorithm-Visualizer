@@ -1,7 +1,8 @@
 # Algorithm Visualizer
 
 An interactive **search algorithm visualizer** written in Python with [pygame](https://www.pygame.org/).
-Run BFS, DFS, UCS, DLS, IDS, GBFS, A*, RBFS, Hill Climbing or Simulated Annealing on the 8-Puzzle or the Vacuum Robot problem, step through the solution,
+Run BFS, DFS, UCS, DLS, IDS, GBFS, A*, RBFS, Hill Climbing or Simulated Annealing on the 8-Puzzle or the Vacuum Robot problem,
+or Backtracking, Forward Checking or AC-3 on the Australia map-coloring problem, step through the solution,
 and trace the code line by line as it executes.
 
 ## Repository structure
@@ -22,8 +23,12 @@ Algorithm-Visualizer/
 ├── rbfs.py            # RBFS (Recursive Best-First Search, recursion with f_limit)
 ├── hill_climbing.py   # Hill Climbing (move to the best neighbor while VALUE improves)
 ├── simulated_annealing.py  # Simulated Annealing (random neighbor, accepts worse moves with probability e^(ΔE/T))
+├── csp.py             # CSP class and helpers shared by the three CSP algorithms
+├── backtracking.py    # Backtracking search
+├── forward_checking.py  # Backtracking + Forward Checking
+├── ac3.py             # AC-3 preprocessing, then Backtracking + Forward Checking
 ├── UCS.ipynb          # UCS notebook with runnable examples
-├── problems.py        # 8-Puzzle and Vacuum Robot definitions
+├── problems.py        # 8-Puzzle, Vacuum Robot and map-coloring definitions
 ├── tracer.py          # line-by-line tracing for the "Trace code" tab
 └── scaling.py         # high-DPI scaling helpers
 ```
@@ -55,6 +60,21 @@ They run on two problems:
   `1 2 3 / 4 5 6 / 7 8 _`.
 - **Vacuum Robot**: a robot in two rooms, A and B. Each turn it chooses `Left`, `Right` or `Suck`
   until both rooms are clean.
+
+### Map coloring (CSP)
+
+**Tô màu** colors the 7 regions of Australia with R, G, B so that neighbors differ. It has its own three algorithms
+(same code as `backtracking.ipynb`, `forward-checking.ipynb`, `AC-3.ipynb`):
+
+| Algorithm | Inference after `var = value` |
+|---|---|
+| **Backtracking** | None; only checks the neighbors that are already colored |
+| **Forward Checking** | Removes `value` from the domains of uncolored neighbors; an empty domain means backtrack |
+| **AC-3** | Runs AC-3 once on all arcs to shrink the domains before searching, then works like Forward Checking |
+
+- Left-click a region to force it to R / G / B, right-click to free it (e.g. force `V = G` to see backtracking).
+- **Đảo thứ tự** shuffles the order in which regions are chosen; **Mặc định** restores the default.
+- The dots in a region are the colors left in its domain. The trace tab also shows the arc queue of AC-3.
 
 ## Action costs (UCS)
 

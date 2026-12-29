@@ -162,3 +162,10 @@ def ellipse(surf, color, r, width=0):
     if isinstance(surf, Canvas):
         return pygame.draw.ellipse(surf.surf, color, sc_rect(r), sc_width(width))
     return pygame.draw.ellipse(surf, color, r, width)
+
+
+def polygon(surf, color, points, width=0):
+    if isinstance(surf, Canvas):
+        return pygame.draw.polygon(surf.surf, color, [(sc(x), sc(y)) for x, y in points],
+                                   sc_width(width))
+    return pygame.draw.polygon(surf, color, points, width)

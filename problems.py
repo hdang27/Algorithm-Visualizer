@@ -176,3 +176,14 @@ def get_actions_vacuum_belief(belief_state):
 
 def get_result_vacuum_belief(belief_state, action):
     return frozenset(get_result_vacuum(state, action) for state in belief_state)
+
+
+# ---- Tô màu bản đồ nước Úc (CSP): dùng cho Backtracking, Forward Checking, AC-3 ----
+MAP_VARIABLES = ['WA', 'NT', 'SA', 'Q', 'NSW', 'V', 'T']
+
+MAP_COLORS = ['R', 'G', 'B']
+
+MAP_CONSTRAINTS = [
+    ('WA', 'NT'), ('WA', 'SA'), ('NT', 'Q'), ('NT', 'SA'), ('SA', 'Q'),
+    ('SA', 'NSW'), ('SA', 'V'), ('V', 'NSW'), ('NSW', 'Q')
+]
